@@ -1,0 +1,140 @@
+{
+  "G": {
+    "episodes": 192,
+    "generations": 240,
+    "self_play_states": 920,
+    "terminal_episodes": 192
+  },
+  "H": {
+    "episodes": 192,
+    "terminal": 191,
+    "truncated": 1,
+    "td_updates": 3255
+  },
+  "I": {
+    "episodes": 192,
+    "terminal": 186,
+    "truncated": 6,
+    "replay_updates": 3734
+  },
+  "J": {
+    "episodes": 192,
+    "terminal": 156,
+    "truncated": 36,
+    "policy_updates": 8117,
+    "value_updates": 8117,
+    "simulations": 259744
+  },
+  "selection": {
+    "G_weights.json": 3,
+    "H_value.npz": 1,
+    "I_q.npz": 3,
+    "J_value.npz": 1,
+    "J_policy.npz": 1
+  },
+  "metadata": {
+    "sources_sha256": {
+      "training/refine_gj.py": "7734c9cb150bb152a3dc19df4810c9aaa542e5c81af5bcbe14147994c8bc8544",
+      "TeamXX.py": "4cc7c0011f32939e10b7169cc3df9ed7f020ebd5a3bfc43940a34e5084754f2f",
+      "training/train_candidates.py": "4e932c694bfa443fb4b5611d9e49d2211d6a9170120ca5b37533b48da1637482",
+      "candidates/J.py": "8cc09722d277c90f6e9932687257731e705b7b6291eeb0612ec72e888a598bdf",
+      "candidates/A.py": "fe85c367190f2c2d7b18070c28e5f7c37237825c9565f2150fc0161bb970c57d",
+      "candidates/E.py": "af4e27bd87214c271b8bb87ec72ad18c06020a22f0eb3d4f35880fe2cc9df07b",
+      "candidates/__init__.py": "13d0291da56d5a0c8b2788e99bc91bf388e7f9e3dc8929c8e57617529cc3f062",
+      "candidates/D.py": "73987eec3b11ab783af7a7f964b57fb821e9a02925c6c01822cf7f1bd5059760",
+      "candidates/G.py": "60e9ec5fef6a2b35e11d437e447f5c5ee1334d0e7adfb4c680ee5f134739bd4a",
+      "candidates/common.py": "bb921cd340577f0334ad67883625a129b9a6e3db51c6db9f288a8c551e876bab",
+      "candidates/C.py": "75899095a3422bc7323e2a655bcc134491b160f8282f1678a7f2bcf161ad2100",
+      "candidates/B.py": "4670f03ea3d1d5e6788644ed7ba69544447e3164d1e5ffbfc65e341ec4585050",
+      "candidates/F.py": "ad7676c1140d14327c5a9ef054341bbf9f841544f2c41f2bc509705610cde139",
+      "candidates/search.py": "c65112706317781840b780e42b589e8ed8bc48b1e25309085504e2825b9f9512",
+      "candidates/learning.py": "24b321d43f3c0b41f452889a9edd3d4b860995c432e16d838f54152b922541af",
+      "candidates/I.py": "c8cd2a4dc9bb861f1fc7a3bc4bbf54efb2dd78b8546ebd2e4696203c4387b504",
+      "candidates/mcts.py": "ff1dda289844f739994ff1c6fd71fd56d8cb9fab33ba11497beda1906a8635d3",
+      "candidates/H.py": "ca58d4718021062ad9d3d2a004a18589ba5bb29a86091dd8a2e1c6d32699844b"
+    },
+    "strength": "targeted refinement; convergence and competitive strength unmeasured",
+    "note": "Mixed checkpoints: H/I unchanged, G/J refined; inspect individual model metadata.",
+    "path_normalization": [
+      {
+        "date": "2026-12-10",
+        "reason": "project moved off the original build machine; keys held absolute paths",
+        "method": "absolute key rewritten to repository-relative path after SHA-256 match",
+        "changes": [
+          {
+            "from": "/Users/yiwanbajita/Documents/ChatGPT/计算智能大作业/training/refine_gj.py",
+            "to": "training/refine_gj.py",
+            "sha256_verified": "7734c9cb150bb152a3dc19df4810c9aaa542e5c81af5bcbe14147994c8bc8544"
+          }
+        ],
+        "unverifiable_left_untouched": [],
+        "models_modified": false
+      }
+    ],
+    "sources_snapshot": "snapshots/v1-round1-20261210",
+    "sources_snapshot_note": "Read-only copy of the sources that produced these checkpoints. The live tree keeps evolving during iteration 2, so provenance is checked against this archive rather than against the working copies."
+  },
+  "files_sha256": {
+    "H_value.npz": "ddf5c7d7533d33614502fb6a8704e23d2dfbb95741ed17c3af9be595521c2f73",
+    "I_q.npz": "e15e74eb8c81d45cc05ab1796fd58170e14ac41a8cf0a1ccb9cd1c0ca2f6525d",
+    "J_policy.npz": "f12679af1311503551df082afcdfa806d228892ea4d25d1a1baadeee2f0764e5",
+    "J_value.npz": "51766dc758c3bf6e450cf3aa343ca1558afdba5007d955e153b775d3fcea72df",
+    "G_weights.json": "36beac487a08d39db5217c9df87da786b8c0cd7866de00f17ea95b7b73faafa6"
+  },
+  "historical_training_statistics": {
+    "G": {
+      "episodes": 192,
+      "generations": 240,
+      "self_play_states": 920,
+      "terminal_episodes": 192
+    },
+    "H": {
+      "episodes": 192,
+      "terminal": 191,
+      "truncated": 1,
+      "td_updates": 3255
+    },
+    "I": {
+      "episodes": 192,
+      "terminal": 186,
+      "truncated": 6,
+      "replay_updates": 3734
+    },
+    "J": {
+      "episodes": 192,
+      "terminal": 156,
+      "truncated": 36,
+      "policy_updates": 8117,
+      "value_updates": 8117,
+      "simulations": 259744
+    }
+  },
+  "checkpoint_lineage": {
+    "H_value.npz": {
+      "origin": "snapshots/2026-12-06-before-gj-refinement/H_value.npz",
+      "sha256": "ddf5c7d7533d33614502fb6a8704e23d2dfbb95741ed17c3af9be595521c2f73",
+      "metadata_source": "original checkpoint metadata"
+    },
+    "I_q.npz": {
+      "origin": "snapshots/2026-12-06-before-gj-refinement/I_q.npz",
+      "sha256": "e15e74eb8c81d45cc05ab1796fd58170e14ac41a8cf0a1ccb9cd1c0ca2f6525d",
+      "metadata_source": "original checkpoint metadata"
+    },
+    "J_policy.npz": {
+      "origin": "training_runs/refine_gj_20261206/selected/J_policy.npz",
+      "sha256": "f12679af1311503551df082afcdfa806d228892ea4d25d1a1baadeee2f0764e5",
+      "selection": "validation only; test observed after freezing selection"
+    },
+    "J_value.npz": {
+      "origin": "training_runs/refine_gj_20261206/selected/J_value.npz",
+      "sha256": "51766dc758c3bf6e450cf3aa343ca1558afdba5007d955e153b775d3fcea72df",
+      "selection": "validation only; test observed after freezing selection"
+    },
+    "G_weights.json": {
+      "origin": "training_runs/refine_gj_20261206/selected/G_weights.json",
+      "sha256": "36beac487a08d39db5217c9df87da786b8c0cd7866de00f17ea95b7b73faafa6",
+      "selection": "validation only; test observed after freezing selection"
+    }
+  },
+  "refinement_report": "training_runs/refine_gj_20261206/report.json"
+}
