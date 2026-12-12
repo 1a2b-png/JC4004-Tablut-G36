@@ -1,0 +1,25 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*.pyo
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+.venv*/bin/
+venv/
+env/
+
+# numba / pytest caches
+.numba_cache/
+.cache/
+.pytest_cache/
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Local run output
+*.log
+/tmp/
