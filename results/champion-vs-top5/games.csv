@@ -1,0 +1,31 @@
+﻿局号,攻方,攻方版本,守方,守方版本,胜方,攻方结果,结束原因,回合数,攻方用时(s),守方用时(s),种子,结束说明
+champion-vs-top5-Z2Z3-1,Z2,eeb60461535006ac,Z3,8b7e69dad353e7b0,攻方,win,king_captured,39,18.59,18.02,20261212,王被吃，攻方胜
+champion-vs-top5-Z2Z3-2,Z3,8b7e69dad353e7b0,Z2,eeb60461535006ac,攻方,win,king_captured,47,21.98,22.94,20261212,王被吃，攻方胜
+champion-vs-top5-Z2K1-1,Z2,eeb60461535006ac,K1,bef93cd3f4474ba8,守方,loss,king_escaped,30,14.96,20.77,20261213,王到边格，守方胜
+champion-vs-top5-Z2K1-2,K1,bef93cd3f4474ba8,Z2,eeb60461535006ac,守方,loss,king_escaped,64,50.54,30.18,20261213,王到边格，守方胜
+champion-vs-top5-Z2K2-1,Z2,eeb60461535006ac,K2,bef93cd3f4474ba8,守方,loss,king_escaped,18,8.98,11.31,20261214,王到边格，守方胜
+champion-vs-top5-Z2K2-2,K2,bef93cd3f4474ba8,Z2,eeb60461535006ac,攻方,win,king_captured,37,40.23,17.95,20261214,王被吃，攻方胜
+champion-vs-top5-Z2K3-1,Z2,eeb60461535006ac,K3,bef93cd3f4474ba8,守方,loss,king_escaped,14,6.98,9.22,20261215,王到边格，守方胜
+champion-vs-top5-Z2K3-2,K3,bef93cd3f4474ba8,Z2,eeb60461535006ac,攻方,win,king_captured,15,6.91,6.98,20261215,王被吃，攻方胜
+champion-vs-top5-Z2C1-1,Z2,eeb60461535006ac,C1,bbae221faf5ed364,守方,loss,king_escaped,18,8.98,11.03,20261216,王到边格，守方胜
+champion-vs-top5-Z2C1-2,C1,bbae221faf5ed364,Z2,eeb60461535006ac,攻方,win,king_captured,33,27.87,15.96,20261216,王被吃，攻方胜
+champion-vs-top5-Z3K1-1,Z3,8b7e69dad353e7b0,K1,bef93cd3f4474ba8,守方,loss,king_escaped,14,6.58,8.81,20261217,王到边格，守方胜
+champion-vs-top5-Z3K1-2,K1,bef93cd3f4474ba8,Z3,8b7e69dad353e7b0,攻方,win,king_captured,147,57.86,51.32,20261217,王被吃，攻方胜
+champion-vs-top5-Z3K2-1,Z3,8b7e69dad353e7b0,K2,bef93cd3f4474ba8,守方,loss,king_escaped,44,21.39,43.00,20261218,王到边格，守方胜
+champion-vs-top5-Z3K2-2,K2,bef93cd3f4474ba8,Z3,8b7e69dad353e7b0,守方,loss,king_escaped,148,58.55,51.21,20261218,王到边格，守方胜
+champion-vs-top5-Z3K3-1,Z3,8b7e69dad353e7b0,K3,bef93cd3f4474ba8,守方,loss,king_escaped,16,7.46,11.61,20261219,王到边格，守方胜
+champion-vs-top5-Z3K3-2,K3,bef93cd3f4474ba8,Z3,8b7e69dad353e7b0,平局,draw,repetition,52,44.83,26.01,20261219,Zobrist position repeated
+champion-vs-top5-Z3C1-1,Z3,8b7e69dad353e7b0,C1,bbae221faf5ed364,守方,loss,king_escaped,40,19.66,42.15,20261220,王到边格，守方胜
+champion-vs-top5-Z3C1-2,C1,bbae221faf5ed364,Z3,8b7e69dad353e7b0,守方,loss,king_escaped,104,55.25,43.25,20261220,王到边格，守方胜
+champion-vs-top5-K1K2-1,K1,bef93cd3f4474ba8,K2,bef93cd3f4474ba8,守方,loss,king_escaped,30,29.91,21.36,20261221,王到边格，守方胜
+champion-vs-top5-K1K2-2,K2,bef93cd3f4474ba8,K1,bef93cd3f4474ba8,攻方,win,king_captured,45,37.22,40.85,20261221,王被吃，攻方胜
+champion-vs-top5-K1K3-1,K1,bef93cd3f4474ba8,K3,bef93cd3f4474ba8,攻方,win,king_captured,29,22.34,29.22,20261222,王被吃，攻方胜
+champion-vs-top5-K1K3-2,K3,bef93cd3f4474ba8,K1,bef93cd3f4474ba8,守方,loss,king_escaped,34,36.21,29.93,20261222,王到边格，守方胜
+champion-vs-top5-K1C1-1,K1,bef93cd3f4474ba8,C1,bbae221faf5ed364,守方,loss,king_escaped,26,26.41,17.73,20261223,王到边格，守方胜
+champion-vs-top5-K1C1-2,C1,bbae221faf5ed364,K1,bef93cd3f4474ba8,平局,draw,repetition,59,48.51,48.95,20261223,Zobrist position repeated
+champion-vs-top5-K2K3-1,K2,bef93cd3f4474ba8,K3,bef93cd3f4474ba8,攻方,win,king_captured,57,52.34,51.20,20261224,王被吃，攻方胜
+champion-vs-top5-K2K3-2,K3,bef93cd3f4474ba8,K2,bef93cd3f4474ba8,守方,loss,king_escaped,54,44.99,43.03,20261224,王到边格，守方胜
+champion-vs-top5-K2C1-1,K2,bef93cd3f4474ba8,C1,bbae221faf5ed364,守方,loss,king_escaped,48,47.51,40.78,20261225,王到边格，守方胜
+champion-vs-top5-K2C1-2,C1,bbae221faf5ed364,K2,bef93cd3f4474ba8,攻方,win,king_captured,73,52.94,55.72,20261225,王被吃，攻方胜
+champion-vs-top5-K3C1-1,K3,bef93cd3f4474ba8,C1,bbae221faf5ed364,守方,loss,king_escaped,22,22.00,12.45,20261226,王到边格，守方胜
+champion-vs-top5-K3C1-2,C1,bbae221faf5ed364,K3,bef93cd3f4474ba8,守方,loss,king_escaped,66,51.58,41.50,20261226,王到边格，守方胜
