@@ -15,7 +15,7 @@ python -c "import numpy, numba; print(numpy.__version__, numba.__version__)"
 课程给的 `official/requirements.txt` 是另一套更新的快照（`numpy==2.4.6`、`numba==0.66.0`），
 那套未经本次实测，本文所有结论以上面实测的这一组为准。
 
-## 1. 先确认代码能跑（约 10 分钟）
+## 1. 先确认代码能跑（实测 4 分钟）
 
 ```bash
 python harness/check_agents.py
