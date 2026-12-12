@@ -53,10 +53,23 @@ ENTRIES = [
 
 
 def load(path: pathlib.Path):
-    directory = str(path.parent)
+    """Import one entry point, with just enough path for it to see its helpers.
+
+    Two shapes occur: a self-contained single file (`Team36.py`, `Method_04.py`),
+    whose own directory goes on `sys.path`; and a module inside a package
+    (`candidates/G.py`, which says `from candidates.learning import ...`), where
+    it is the *parent* directory that must be importable, and the module must be
+    loaded under its qualified name.
+    """
+    package = path.parent
+    if (package / "__init__.py").exists():
+        directory = str(package.parent)
+        name = f"{package.name}.{path.stem}"
+    else:
+        directory = str(package)
+        name = path.stem
     if directory not in sys.path:
         sys.path.insert(0, directory)
-    name = path.stem
     cached = sys.modules.get(name)
     if cached is not None:
         origin = pathlib.Path(getattr(cached, "__file__", "") or "").resolve()

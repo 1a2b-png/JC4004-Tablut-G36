@@ -13,7 +13,6 @@ candidates/
   feature_schema.py  特征定义
   features_v2.py     V2 特征实现（含旋转/镜像对齐）
   models/            G/H/I/J 的权重（84 KB，缺少则这四个起不来）
-  README.md          该族自己的方法学说明与已知限制（原样保留）
 ```
 
 引擎 `TeamXX.py` 自己是完整可跑的（`class Player` 在 168 行，`time_budget` 默认 58.0 s）；
@@ -61,7 +60,7 @@ Tablut().play(Player(), Player())"
 当时跑 380 局联赛是用 `arena20.py` 按 `candidates.<字母>` 批量导入的，
 该驱动脚本未随仓库提供，原因见 `docs/REPRO.md` 第 3 节。
 
-## 已知限制（摘自 `candidates/README.md`）
+## 已知限制（该族自查记录）
 
 - 旧「象限」特征存在旋转/镜像不一致，旧局面生成器可能接受重复终局；正式模型没有静默切换特征。
 - G/J 后来加入官方初始局面数据与两层搜索蒸馏，替换前的模型有备份；H/I 未变。

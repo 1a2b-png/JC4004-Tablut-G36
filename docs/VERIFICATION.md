@@ -57,6 +57,20 @@
    `results/arena20/REPORT.md` 里它们的指纹是同一个（按族算的），
    所以区分同族版本必须用 `docs/ARTIFACTS.md` 第 2 节的逐文件 SHA。
 
+## 修订后复跑
+
+删除 zzx 目录下两个未启用文件（`candidates/version2.py`、`candidates/README.md`，
+后者引用的三个路径不在本仓库）并修正 `check_agents.py` 的导入方式之后，重新检查：
+
+| 检查 | 结果 |
+|---|---|
+| 四个学习型预设 G / H / I / J 单独检查 | **4 / 4 通过** |
+| 全量 22 个入口复跑 | **22 / 22 通过**（4 分 38 秒，exit 0） |
+
+`check_agents.py` 的修正：包内模块（`candidates/G.py` 这种，内部写
+`from candidates.learning import ...`）需要用父目录导入并带限定名；
+此前只加文件所在目录，这类入口会报 `ModuleNotFoundError`。
+
 ## 没在这里验证的
 
 - 完整对局的胜负（单局 1–4 分钟，见 `docs/REPRO.md` 第 2 节）。
