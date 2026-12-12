@@ -1,51 +1,54 @@
-# zzx_alphabeta — α–β 家族与十个预设
+# zzx_alphabeta — the α–β family and ten presets
 
-## 结构
+## Structure
 
 ```
-TeamXX.py            引擎（16,789 B，402 行，单文件自包含）
+TeamXX.py            engine (16,789 B, 402 lines, self-contained)
 candidates/
-  A.py … J.py        十个预设，每个只有 1–3 行：把某个 Player 子类别名成 Player
-  common.py          共享的走子生成与置换表
-  search.py          α–β / PVS 主搜索
-  mcts.py            两个 MCTS 变体（E、F、J 用到）
-  learning.py        学习型预设的推理入口（G、H、I、J）
-  feature_schema.py  特征定义
-  features_v2.py     V2 特征实现（含旋转/镜像对齐）
-  models/            G/H/I/J 的权重（84 KB，缺少则这四个起不来）
+  A.py … J.py        ten presets, 1–3 lines each: alias a Player subclass as Player
+  common.py          shared move generation and transposition table
+  search.py          α–β / PVS main search
+  mcts.py            two MCTS variants (used by E, F, J)
+  learning.py        inference entry point for the learned presets (G, H, I, J)
+  feature_schema.py  feature definitions
+  features_v2.py     V2 features (with rotation/mirror alignment)
+  models/            weights for G/H/I/J (84 KB; without them those four fail)
 ```
 
-引擎 `TeamXX.py` 自己是完整可跑的（`class Player` 在 168 行，`time_budget` 默认 58.0 s）；
-`candidates/*.py` 只是换个参数或换掉搜索后端。
+`TeamXX.py` is a complete agent on its own (`class Player` at line 168, `time_budget`
+defaulting to 58.0 s); `candidates/*.py` only swap parameters or the search backend.
 
-## 十个预设
+## The ten presets
 
-| 候选 | 路线 | 入口 |
+| Candidate | Approach | Entry point |
 |---|---|---|
-| A | 均衡 α–β（与引擎默认一致） | `from TeamXX import Player` |
-| B | 战术增强 | `candidates/B.py` |
-| C | 空间控制 | `candidates/C.py` |
-| D | 选择性深搜（PVS） | `candidates/D.py` |
-| E | MCTS 变体一 | `candidates/E.py` |
-| F | MCTS 变体二 | `candidates/F.py` |
-| G | 进化参数优化 + α–β | `candidates/G.py` → `learning.EvolvedPlayer` |
-| H | 价值网络 | `candidates/H.py` + `models/H_value.npz` |
-| I | Q 网络 | `candidates/I.py` + `models/I_q.npz` |
-| J | 策略 + 价值双网络 | `candidates/J.py` + `models/J_policy.npz`、`J_value.npz` |
+| A | balanced α–β (the engine default) | `from TeamXX import Player` |
+| B | tactical reinforcement | `candidates/B.py` |
+| C | spatial control | `candidates/C.py` |
+| D | selective search (PVS) | `candidates/D.py` |
+| E | MCTS variant one | `candidates/E.py` |
+| F | MCTS variant two | `candidates/F.py` |
+| G | evolutionary parameter tuning + α–β | `candidates/G.py` → `learning.EvolvedPlayer` |
+| H | value network | `candidates/H.py` + `models/H_value.npz` |
+| I | Q network | `candidates/I.py` + `models/I_q.npz` |
+| J | policy + value networks | `candidates/J.py` + `models/J_policy.npz`, `J_value.npz` |
 
-**整包必须一起进仓库。** 十五个模块之间用 `import candidates.*` 的绝对导入互相引用，
-并且 G/H/I/J 需要 `candidates/models/` 下的权重文件；只拷 `.py` 会让这四个直接导入失败。
+**The whole package has to go in together.** The modules refer to each other by
+absolute `import candidates.*`, and G/H/I/J need the weights under `candidates/models/`.
+Copying only the `.py` files makes those four fail on import.
 
-## 跑
+## Running
 
-入口是带 `candidates` 包的目录，所以 `sys.path` 上要有 `baselines/zzx_alphabeta`：
+The entry points sit inside a `candidates` package, so `baselines/zzx_alphabeta` has to
+be on `sys.path`:
 
 ```bash
 python harness/run_match.py --attacker baselines/zzx_alphabeta/TeamXX.py \
                             --defender ours/Team36.py
 ```
 
-单个预设是 `candidates/` 下的一个模块，不是一个文件路径，所以直接调裁判：
+A single preset is a module inside `candidates/`, not a file path, so call the referee
+directly:
 
 ```bash
 cd baselines/zzx_alphabeta
@@ -56,12 +59,16 @@ from candidates.G import Player
 Tablut().play(Player(), Player())"
 ```
 
-换成 `from candidates.A import Player` 就是另一个预设。
-当时跑 380 局联赛是用 `arena20.py` 按 `candidates.<字母>` 批量导入的，
-该驱动脚本未随仓库提供，原因见 `docs/REPRO.md` 第 3 节。
+Swap `from candidates.A import Player` for another preset. The 380-game league imported
+them in bulk as `candidates.<letter>` through `arena20.py`; that driver is not part of
+this repository (see `docs/REPRO.md` §3).
 
-## 已知限制（该族自查记录）
+## Known limitations (the family's own audit notes)
 
-- 旧「象限」特征存在旋转/镜像不一致，旧局面生成器可能接受重复终局；正式模型没有静默切换特征。
-- G/J 后来加入官方初始局面数据与两层搜索蒸馏，替换前的模型有备份；H/I 未变。
-- 通过有限的规则测试不代表训练数据无缺陷，也不证明棋力。
+- The older "quadrant" features were inconsistent under rotation and mirroring, and the
+  older position generator could accept duplicate terminal positions. The shipped
+  models did not switch features silently.
+- G and J were later retrained on official opening positions plus two-ply distillation;
+  the models they replaced are backed up. H and I are unchanged.
+- Passing a limited set of rule tests does not prove the training data is sound, and it
+  does not demonstrate playing strength.

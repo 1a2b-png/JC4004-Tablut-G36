@@ -1,70 +1,84 @@
-# Tablut 机器人（Method_01 ~ Method_10）
+# Tablut agents (Method_01 ~ Method_10)
 
-本目录包含十个 Tablut 机器人，编号与小组文档中的十个方案一一对应。每个文件都是一个**独立、自包含**的机器人：规则、评估和搜索全部写在文件内部，只依赖 `numpy` 和 `numba`（均已在 `requirements.txt` 中）。
+Ten Tablut agents, numbered to match the ten schemes described in the group's internal
+write-up. Each file is a **standalone, self-contained** agent: rules, evaluation and
+search all live inside it, and it depends only on `numpy` and `numba` (both in
+`requirements.txt`).
 
-## 文件与方案对照
+## File ↔ scheme
 
-| 文件 | 方案 |
+| File | Scheme |
 |---|---|
-| `Method_01.py` | 强基线：迭代加深 α–β + 手工估值 |
-| `Method_02.py` | 威胁空间搜索：强化围王威胁 |
-| `Method_03.py` | 割点估值：评估王逃生路径的必经点 |
-| `Method_04.py` | 相位分层：开局/中局/残局切换权重 |
-| `Method_05.py` | 对手建模：记录对手落子偏好并反制 |
-| `Method_06.py` | 空着裁剪 + LMR |
-| `Method_07.py` | 多主变例根搜索 |
-| `Method_08.py` | 残局精确搜索：子力少时加深 |
-| `Method_09.py` | 不确定性控时 |
-| `Method_10.py` | 综合：合并以上主要机制 |
+| `Method_01.py` | strong baseline: iterative-deepening α–β with hand-written evaluation |
+| `Method_02.py` | threat-space search: reinforced king-surround threats |
+| `Method_03.py` | cut-point evaluation: scores the chokepoints on the king's escape routes |
+| `Method_04.py` | phase layering: opening / middlegame / endgame weight switches |
+| `Method_05.py` | opponent modelling: records the opponent's move preferences and counters them |
+| `Method_06.py` | null-move pruning + LMR |
+| `Method_07.py` | multi-PV root search |
+| `Method_08.py` | exact endgame search: deepens when few pieces remain |
+| `Method_09.py` | uncertainty-aware time management |
+| `Method_10.py` | combined: merges the main mechanisms above |
 
-## 运行环境
+## Environment
 
-- Python 3.12（老师测试环境），依赖见 `requirements.txt`，需含 `numpy` 和 `numba`。
-- 每个机器人在 `Player` 构造函数中完成编译预热，**不占用对局的 60 秒时间预算**，符合官方框架要求。
+- Python 3.12 (the instructor's test environment); dependencies in `requirements.txt`,
+  which must include `numpy` and `numba`.
+- Every agent compiles its kernels in the `Player` constructor, so **compilation does
+  not eat into the 60 s game budget**, as the official framework requires.
 
-## 用官方框架测试单个机器人
+## Testing a single agent with the official framework
 
-在 `Tablut.py` 末尾把导入的模块名改成要测的方案（不带 `.py`）：
+In `Tablut.py`, point the import at the scheme to test (without `.py`):
 
 ```python
 module = __import__("Method_03")
 ```
 
-然后运行：
+then run:
 
 ```bash
 python Tablut.py
 ```
 
-框架会自动调用 `play_attacker()` / `play_defender()` 并判定胜负、合法性与用时。
+The framework calls `play_attacker()` / `play_defender()` and applies its own win,
+legality and timing checks.
 
-## 合规性说明
+## Compliance notes
 
-- 规则（走法、吃子、三种捕王情形、判胜、重复局面）逐项复刻官方 `Tablut.py`，已用 40 局随机对局验证棋盘状态完全一致。
-- 所有机器人只通过 `play_attacker()` 和 `play_defender()` 与框架交互，返回 `[[起始行, 起始列], [终点行, 终点列]]`，下标从 0 开始。
-- 每个机器人设置了时间管理，60 秒总预算内必定返回一步合法着法。
+- Rules (movement, captures, the three king-capture cases, win conditions, repetition)
+  mirror the official `Tablut.py` item by item; board state was verified identical over
+  40 random games.
+- Every agent interacts with the framework only through `play_attacker()` and
+  `play_defender()`, returning `[[from_row, from_col], [to_row, to_col]]` with 0-based
+  indices.
+- Every agent manages its own clock and always returns a legal move within the 60 s
+  budget.
 
 ---
 
-## 仓库内的运行方式
+## Running it inside this repository
 
-上面这一节是这一族自己的说明（原样保留）。在本仓库里不需要改 `Tablut.py` 的导入，
-直接用统一入口指定文件即可：
+The section above is the family's own documentation, kept as written. Here there is no
+need to edit `Tablut.py`: point the shared entry point at the file instead.
 
 ```bash
 python harness/run_match.py --attacker baselines/gll_numba_ab/Method_04.py \
                             --defender ours/Team36.py
 ```
 
-十个文件逐一是单文件自包含的（约 14.7 KB），只依赖 `numpy` + `numba`，
-`class Player` 是唯一入口。加载时它自己的目录会被放到 `sys.path` 前面，
-所以同名的 `Method_*.py` 不会互相顶掉。
+The ten files are individually self-contained (about 14.7 KB each), depend only on
+`numpy` + `numba`, and expose a single entry point, `class Player`. On load, this
+directory goes to the front of `sys.path`, so the identically named `Method_*.py` files
+do not collide.
 
-`check_agents.py` 默认把这十个全部检查一遍。
+`check_agents.py` checks all ten by default.
 
-### 与仓库其余部分的口径差异
+### Where this family differs from the rest of the repository
 
-- 这一族的 `Player` 不接受 `time_budget` 参数，内部预算写死在文件里；
-  用 `--time-budget` 缩短裁判时限只会让它超时判负，不能用来做短时对照。
-- 同目录的 `nb_results_preliminary_20261210_203248.{json,md}` 是该族自己跑的 90 局初赛记录，
-  与 `results/` 里那三批不是同一批实验，不要混算。
+- Its `Player` does not accept `time_budget`; the internal budget is fixed in the file.
+  Shortening the referee's limit with `--time-budget` only makes it lose on time, so it
+  cannot be used for a short-clock comparison.
+- `nb_results_preliminary_20261210_203248.{json,md}` in this directory is the family's
+  own 90-game preliminary record. It is a different batch from the three under
+  `results/` and must not be pooled with them.

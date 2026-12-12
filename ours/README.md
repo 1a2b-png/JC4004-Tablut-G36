@@ -1,75 +1,81 @@
-# ours — 提交件
+# ours — the submission
 
-| 项目 | 值 |
+| Item | Value |
 |---|---|
-| 文件 | `Team36.py` |
-| 行数 | 2103 |
-| 字节 | 77,971 |
+| File | `Team36.py` |
+| Lines | 2103 |
+| Bytes | 77,971 |
 | SHA-256 | `4f5cbb8e7cf51d9f…` |
-| 依赖 | `numpy`、`numba`（均属官方 `requirements.txt`） |
-| 入口 | `class Player(HybridMCTSPlayer)`，`play_attacker` / `play_defender` |
+| Dependencies | `numpy`, `numba` (both in the official `requirements.txt`) |
+| Interface | `class Player(HybridMCTSPlayer)`, `play_attacker` / `play_defender` |
 
-## 它是什么
+## What it is
 
-一个混合智能体：树搜索用 MCTS（PUCT 选择），叶端不是 rollout 而是两半回合的选择性深搜，
-深搜里再嵌一个 α–β 求解器处理强制线。三层的分工是：
+A hybrid agent: the tree is searched with MCTS (PUCT selection), but a leaf is not
+evaluated by a rollout — it is searched selectively for two plies, and inside that
+search sits an α–β solver for forced lines. The three layers divide as follows.
 
-| 层 | 干什么 | 关键量 |
+| Layer | What it does | Key quantity |
 |---|---|---|
-| 根节点 | 强制线筛查，剪掉「对手下回合就能强制俘王」的着法 | 跳过 2 半回合内的必败着 |
-| 叶端 | 14 × 10 的两半回合选择性深搜（宽度 × 深度） | `mm_w1=14`、`mm_w2=10` |
-| 叶端之内 | α–β 求解器，只在战术线成立时展开 | 强制俘王 / 强制解围 |
-| 估值 | 战略档 `EVAL_STRATEGIC_V2`（`eval_tier=3`） | 通道项：单路 −1.05，V2 档再 −0.35，合计 −1.40 |
-| 控时 | 内部预算 57.5 s，余量不足时把批次从 48 降到 16、再降到 8 | `<8 s` 或 `<0.35 s/手` → 16；`<3 s` 或 `<0.15 s/手` → 8 |
+| Root | forced-line screening; discards moves after which the opponent can force a king capture | skips moves losing within two plies |
+| Leaf | 14 × 10 selective two-ply search (width × depth) | `mm_w1=14`, `mm_w2=10` |
+| Inside the leaf | α–β solver, expanded only when a tactical line exists | forced capture / forced escape |
+| Evaluation | strategic tier `EVAL_STRATEGIC_V2` (`eval_tier=3`) | corridor term: −1.05 single line, −0.35 more at V2, total −1.40 |
+| Clock | internal budget 57.5 s; batch size drops from 48 to 16, then to 8 | `<8 s` or `<0.35 s/move` → 16; `<3 s` or `<0.15 s/move` → 8 |
 
-代码结构：一个实现类 `HybridMCTSPlayer`（1563 行起，13 个方法）+ 20 个模块级 `@njit` 内核；
-`Player`（2072 行）只做预设参数绑定，不含逻辑。
+Code structure: one implementation class `HybridMCTSPlayer` (from line 1563, 13 methods)
+plus 20 module-level `@njit` kernels. `Player` (line 2072) only binds preset values and
+holds no logic.
 
-## 它和 `baselines/hk_hybrid_mcts/M10_v2.py` 的关系
+## How it relates to `baselines/hk_hybrid_mcts/M10_v2.py`
 
-同一套引擎，差 58 行（29 行替换）。两类：
+Same engine. 58 lines differ, of two kinds:
 
-1. **20 处 `@njit(cache=True)` → `@njit`。** 提交件不写磁盘缓存 —— 评测目录若只读，
-   写缓存会失败。报告 §3.1 若写成「关闭 `cache=True`」是对的；写成「设置 `cache=True`」是反的，
-   措辞要按前者。
-2. **时间管理。** 内部预算 58.8 → 57.5 s；余量阈值 0.12 → 0.20、0.08 → 0.15；
-   并把固定的 48 批次改成 48 → 16 → 8 的动态降档。
+1. **20 `@njit(cache=True)` decorators become `@njit` (40 of the 58 lines).** The
+   submission writes no on-disk cache — if the evaluation directory is read-only,
+   writing it fails. Report §3.1 must say *cache is not enabled*; saying "sets
+   `cache=True`" is the opposite of what the code does.
+2. **Time management (18 lines).** Internal budget 58.8 → 57.5 s; margins 0.12 → 0.20
+   and 0.08 → 0.15; the fixed batch of 48 becomes a staged 48 → 16 → 8.
 
-所以**不要用 `M10_v2.py` 改名顶替提交件**：参数表和 SHA 都会对不上。
+So **do not rename `M10_v2.py` and pass it off as the submission**: both the parameter
+table and the SHA in the report would fail.
 
-## 超参数（报告表 A1 的来源）
+## Hyperparameters (the source of Table A1 in the report)
 
 ```bash
 sed -n '2080,2102p' Team36.py
 ```
 
-| 参数 | 值 |
+| Parameter | Value |
 |---|---|
 | `c_explore` | 1.55 |
 | `prior_temp` | 30.0 |
 | `draw_contempt` | 0.38 |
 | `mm_w1 × mm_w2` | 14 × 10 |
-| `eval_tier` | 3（`EVAL_STRATEGIC_V2`） |
+| `eval_tier` | 3 (`EVAL_STRATEGIC_V2`) |
 | `batch_iters` | 48 |
 | `time_budget_safe` | 57.5 s |
 | `max_nodes` | 800,000 |
 
-## 单独跑
+## Running it alone
 
 ```bash
-# 与官方裁判同目录
+# in the same directory as the referee
 mkdir -p /tmp/submit && cp ../official/Tablut.py Team36.py /tmp/submit/
 cd /tmp/submit && python -c "
 import Team36, Tablut
 Tablut.Tablut().play(Team36.Player(), Team36.Player())"
 ```
 
-或从仓库根用统一入口：
+Or from the repository root, through the shared entry point:
 
 ```bash
 python harness/run_match.py --attacker ours/Team36.py --defender baselines/hk_hybrid_mcts/M10_v2.py
 ```
 
-构造 `Player()` 时会调用 `_warmup_jit()`（1709 行）把 numba 内核先编译一遍。
-这次预热发生在裁判开始计时之前，所以不计入 60 s；代价是构造本身要花十几秒。
-热身做得不彻底时，第一手仍可能触发新的特化编译 —— 这也是内部预算留 2.5 s 余量的原因之一。
+Constructing `Player()` calls `_warmup_jit()` (line 1709), which compiles the numba
+kernels first. That happens before the referee starts its clock, so it does not count
+against the 60 s; the cost is that construction itself takes ten-odd seconds. If the
+warm-up is incomplete the first move can still trigger a new specialisation — one
+reason the internal budget keeps a 2.5 s margin.

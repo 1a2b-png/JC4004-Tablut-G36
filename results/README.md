@@ -1,40 +1,50 @@
-# results — 三批补充实验
+# results — three supplementary batches
 
-三批共用同一口径：官方 `official/Tablut.py`、每方整局 60 s、两两 2 局换边、
-胜 2 / 和 1 / 负 0、同分比交手积分。
+All three share one protocol: the official `official/Tablut.py`, 60 s per side for the
+whole game, two games per pairing with colours swapped, 2 points for a win / 1 for a
+draw / 0 for a loss, ties broken by head-to-head points.
 
-| 目录 | 局数 | 内容 |
+| Directory | Games | Contents |
 |---|---:|---|
-| `arena20/` | 380 | 20 台跨族循环赛（本组 5 + HK 5 + 组内分享 5 + tablut代码(1) 5） |
-| `champion-vs-top5/` | 30 | 提交件（C1）与前五名的六强循环 |
-| `combined21/` | 410 | 上两批合并，21 台按场均积分排名（只是汇总表，没有逐局文件） |
+| `arena20/` | 380 | 20-agent cross-family round robin (our 5 + HK 5 + teammate 5 + teammate 5) |
+| `champion-vs-top5/` | 30 | the submission (C1) against the top five, six-agent round robin |
+| `combined21/` | 410 | the two merged, 21 agents ranked by points per game (summary only, no per-game files) |
 
-每个批次目录里的文件：
+Files in each batch directory:
 
-| 文件 | 内容 |
+| File | Contents |
 |---|---|
-| `REPORT.md` | 赛制、参赛版本指纹、总积分榜、跨组表 |
-| `standings.csv` | 积分榜（机器可读） |
-| `games.csv` | 逐局一行：双方、胜负、着数、用时、终局原因 |
-| `games.jsonl` | 逐局完整记录，含终局盘面，可逐局复核 |
-| `summary.json` | 运行时环境、参数、汇总统计 |
+| `REPORT.md` | format, version fingerprints, final standings, cross-group table |
+| `standings.csv` | standings, machine-readable |
+| `games.csv` | one row per game: sides, result, move count, elapsed time, termination |
+| `games.jsonl` | full per-game record including the final board, so any game can be replayed |
+| `summary.json` | environment, parameters, aggregate statistics |
 
-`combined21/` 只有 `SUMMARY.md` 与 `standings_21.csv`，它是上两批的合并视图。
+`combined21/` holds only `SUMMARY.md` and `standings_21.csv` — it is a merged view of
+the two batches above.
 
-## 读这些文件时要注意
+## Reading these files
 
-- **`REPORT.md` 里的「参赛版本指纹」是按族算的**（同族五台显示同一串），不能用来区分同族内部版本。
-  逐文件指纹见 `docs/ARTIFACTS.md` 第 2 节。
-- **跨组表里的「得分/对局数（胜-和-负）」**，早期版本曾把和棋数误当得分，已修正；
-  现在的数字按胜 2 / 和 1 / 负 0 重算过，可与 `games.csv` 逐行对上。
-- **两批的局数不同**（主榜每台 38 局，六强循环每台 10 局），所以 `combined21` 主榜按**场均积分**排名，
-  并同时给出两个池子的分，便于判断场均的分母里有多少是弱对手。
-- **这批是报告之外的补充实验。** 报告正文的复赛 100 局与 12 套对照实验另有记录，
-  两批的局数、对手集、赛制都不同，不能混算。详见 `docs/ARTIFACTS.md` 第 3 节。
-- 分片文件 `games.shard-*-of-4.jsonl` 是同一批数据的中间态（当时为了并行跑），未入库；
-  合并后的 `games.jsonl` 与它们是同一批 380 局。
+- **The "version fingerprints" in `REPORT.md` are computed per family** (all five
+  members of a family show the same string), so they cannot distinguish variants within
+  a family. Per-file fingerprints are in `docs/ARTIFACTS.md` §2.
+- **The cross-group table reads "points / games (W-D-L)".** An early version mistakenly
+  counted draws as points; the figures now follow 2 / 1 / 0 and reconcile with
+  `games.csv` line by line.
+- **The two batches differ in length** (38 games per agent in the main table, 10 in the
+  six-agent round robin), so `combined21` ranks by **points per game** and reports the
+  score from each pool separately, so the reader can see how much of the average came
+  from weaker opponents.
+- **These are supplementary experiments outside the report.** The report's 100-game
+  knockout and its 12 controlled sets are recorded separately; the two differ in game
+  count, opponent pool and format and must not be pooled. See `docs/ARTIFACTS.md` §3.
+- The shard files `games.shard-*-of-4.jsonl` were an intermediate state of the same
+  data (written for parallel runs) and are not committed; the merged `games.jsonl`
+  holds the same 380 games.
 
-## 目录里没写的东西
+## What is not here
 
-驱动这三批的联赛脚本（分片、断点续跑、跨目录 `sys.path` 隔离）依赖原工作区的目录布局，
-未随仓库提供。现在能复现的是单局对局与接口检查，见 `docs/REPRO.md` 第 3 节。
+The league driver that produced these three batches (sharding, resuming, cross-directory
+`sys.path` isolation) depends on the layout of the original workspace and is not part of
+this repository. What can be reproduced today is a single game and the interface check —
+see `docs/REPRO.md` §3.

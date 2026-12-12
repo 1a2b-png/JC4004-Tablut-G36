@@ -1,26 +1,28 @@
-# hk_hybrid_mcts — MCTS–minimax 混合家族
+# hk_hybrid_mcts — the MCTS–minimax hybrid family
 
-同一套引擎的五个预设，与本仓库提交件 `ours/Team36.py` 同源：树搜索用 MCTS（PUCT），
-叶端换成 14×10（或 16×10）的两半回合选择性深搜，深搜内部再用 α–β 求解器处理强制线。
+Five presets of one engine, the family `ours/Team36.py` comes from: MCTS with PUCT for
+tree search, a 14×10 (or 16×10) selective two-ply search at the leaf instead of a
+rollout, and an α–β solver for forced lines inside that search.
 
-每个文件都是**单文件自包含**（约 77.8 KB / 2103 行），只依赖 `numpy` + `numba`，
-`class Player` 是唯一入口。
+Each file is **self-contained** (about 77.8 KB / 2103 lines), depends only on `numpy`
+and `numba`, and exposes a single entry point, `class Player`.
 
-## 五个版本的差别
+## How the five differ
 
-| 文件 | 预设名 | `c_explore` | `prior_temp` | 叶端宽度 | 批次 |
+| File | Preset | `c_explore` | `prior_temp` | Leaf width | Batch |
 |---|---|---:|---:|---|---:|
-| `M04_v2.py` | PW 短程启发模拟 | 1.6 | 30.0 | 10 × 8 | 96 |
-| `M07_v2.py` | 宽根深战术混合 | 1.45 | 32.0 | 16 × 10 | 40 |
-| `M08_v2.py` | 强空间先验 PW | 1.65 | 25.0 | 10 × 8 | 128 |
-| `M09_v2.py` | 树复用静动混合 | 1.55 | 28.0 | 10 × 8 | 128 |
-| `M10_v2.py` | 旗舰防分叉混合 | 1.55 | 30.0 | 14 × 10 | 48 |
+| `M04_v2.py` | PW with short-range heuristic playout | 1.6 | 30.0 | 10 × 8 | 96 |
+| `M07_v2.py` | wide-root deep tactical hybrid | 1.45 | 32.0 | 16 × 10 | 40 |
+| `M08_v2.py` | strong spatial prior with PW | 1.65 | 25.0 | 10 × 8 | 128 |
+| `M09_v2.py` | tree reuse, static/dynamic mix | 1.55 | 28.0 | 10 × 8 | 128 |
+| `M10_v2.py` | flagship anti-fork hybrid | 1.55 | 30.0 | 14 × 10 | 48 |
 
-五版都用 `eval_tier=3`（`EVAL_STRATEGIC_V2`）、内部预算 58.8 s。
+All five use `eval_tier=3` (`EVAL_STRATEGIC_V2`) and an internal budget of 58.8 s.
 
-差别只在参数，不在代码结构 —— 所以它们的 SHA-256 各不相同但行数几乎一致：
+The difference is in parameters only, not in structure — which is why their SHA-256
+values differ while their line counts are almost identical:
 
-| 文件 | 字节 | SHA-256（前 16） |
+| File | Bytes | SHA-256 (first 16) |
 |---|---:|---|
 | `M04_v2.py` | 77,862 | `d708a5c2e9f5a4c7` |
 | `M07_v2.py` | 77,810 | `cc83f505f86b9946` |
@@ -28,21 +30,24 @@
 | `M09_v2.py` | 77,763 | `89995f2b0a6e92ae` |
 | `M10_v2.py` | 77,882 | `b58c7fe4addbb7a9` |
 
-## 与提交件的两点差异
+## Difference from the submission
 
-`ours/Team36.py` 就是这一族的一个变体（M10 的时间管理 + 去掉磁盘缓存），详见 `ours/README.md`。
-拿 `M10_v2.py` 改名顶替提交件会同时违反报告的表 A1 参数与 SHA 校验。
+`ours/Team36.py` is a variant of this family (M10's time management, without the disk
+cache); see `ours/README.md`. Renaming `M10_v2.py` to stand in for the submission would
+contradict both the parameter table and the SHA in the report.
 
-## 没归档的部分
+## What is not archived
 
-M01、M02、M03、M05、M06 的源码没有保留，只有 `比赛记录.txt` 里的对局记录。
-报告图 3(a) 那 90 局十方案曲线里，这五条无法从本仓库重跑。
+The source of M01, M02, M03, M05 and M06 was not kept; only the match record in
+`match_log.txt` survives. The five curves for those variants in the
+report's 90-game figure cannot be rerun from this repository.
 
-## 跑
+## Running
 
 ```bash
 python harness/run_match.py --attacker baselines/hk_hybrid_mcts/M10_v2.py \
                             --defender ours/Team36.py
 ```
 
-内部预算写死 58.8 s，不接受 `time_budget` 参数；用 `--time-budget` 缩短裁判时限只会让它超时判负。
+The internal budget is fixed at 58.8 s and `time_budget` is not accepted; shortening
+the referee's limit with `--time-budget` only makes this family lose on time.

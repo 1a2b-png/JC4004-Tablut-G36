@@ -1,22 +1,26 @@
 # JC4004-Tablut-G36
 
-JC4004 课程作业（Tablut 智能体竞赛）第 36 组的提交件、内部测试基线与对局工具。
+Coursework submission for JC4004 (Tablut agent competition), group 36: the submitted
+agent, the four internal baseline families it was compared against, and the harness
+used to run them.
 
-本仓库对应报告 *Report36*（`Report36.pdf`）。报告正文的每一张对局表，都能在这里找到产生它的代码、
-跑它的脚本和它的原始输出 —— 见 [docs/ARTIFACTS.md](docs/ARTIFACTS.md)。
+Every number in the report either has the code that produced it and the raw output
+here, or is explicitly marked as *not in this repository*. The mapping is in
+[docs/ARTIFACTS.md](docs/ARTIFACTS.md) — including the gaps, which are stated rather
+than implied.
 
 ---
 
-## 1. 提交件
+## 1. The submission
 
-| 项目 | 值 |
+| Item | Value |
 |---|---|
-| 文件 | [`ours/Team36.py`](ours/Team36.py) —— 单文件，2103 行 |
+| File | [`ours/Team36.py`](ours/Team36.py) — single file, 2103 lines |
 | SHA-256 | `4f5cbb8e7cf51d9f49eb26c3693502656f4cf72a58e16d7d9977b68e5e48c691` |
-| 依赖 | `numpy`、`numba`（均在官方 `requirements.txt` 内），无本地模块 |
-| 入口 | `class Player`，`play_attacker(board)` / `play_defender(board)` |
+| Dependencies | `numpy`, `numba` only (both in the official `requirements.txt`), no local modules |
+| Interface | `class Player`, `play_attacker(board)` / `play_defender(board)` |
 
-它与作业提供的 `official/Tablut.py` 放在同一目录下即可直接运行，不需要任何附加文件：
+It runs as soon as it sits in the same directory as the referee — no extra files:
 
 ```bash
 mkdir -p /tmp/submit && cp official/Tablut.py ours/Team36.py /tmp/submit/
@@ -25,99 +29,119 @@ import Team36, Tablut
 g = Tablut.Tablut(); g.play(Team36.Player(), Team36.Player())"
 ```
 
-这一份就是报告里称为 "ours" 的智能体，也是跨族联赛中的 **C1（冠军包）**：
-根节点强制线筛查 + 14×10 两半回合选择性深搜 + 内部 α–β 求解器 + 时间降档（48→16→8 批次）。
+This is the agent the report calls *ours*, and the one labelled **C1** in the
+cross-family league: forced-line screening at the root, a 14×10 selective two-ply
+search at the leaves, an α–β solver inside that search, and batch downgrading
+(48 → 16 → 8) under time pressure.
 
-## 2. 目录
+## 2. Layout
 
 ```
-official/Tablut.py        作业给的裁判，未改一个字节
-ours/Team36.py            提交件
-baselines/                四族内部测试基线，各自独立可运行
-  hk_hybrid_mcts/           MCTS–minimax 混合（5 版）
-  zzx_alphabeta/            α–β 家族 + 10 个预设（含训练权重）
-  gcx_bitboard_pvs/         位棋盘 PVS + 38 个变体
-  gll_numba_ab/             numba 加速 α–β（10 方案）
-harness/                  跑局与检查工具
-results/                  三批对局结果（CSV + 逐局 JSONL + 报告）
-docs/                     ARTIFACTS（表↔文件映射、指纹）、REPRO（复现步骤）
+official/Tablut.py        the course referee, not a byte changed
+ours/Team36.py            the submission
+baselines/                four internal baseline families, each runnable on its own
+  hk_hybrid_mcts/           MCTS–minimax hybrid (5 presets)
+  zzx_alphabeta/            α–β family + 10 presets (includes trained weights)
+  gcx_bitboard_pvs/         bitboard PVS + 38 variants
+  gll_numba_ab/             numba-accelerated α–β (10 schemes)
+harness/                  play a game, check every entry point
+results/                  three match batches (CSV + per-game JSONL + reports)
+docs/                     ARTIFACTS (table↔file map, fingerprints), REPRO, VERIFICATION
 ```
 
-`baselines/` 四个子目录的代码由四位组员分别提供，**文件名与目录内相对位置一律保持原样**：
-其中两族通过 `import board`、`from evaluate import evaluate` 这类裸模块名互相引用，
-改名会让它们直接跑不起来。加载隔离由 `harness/` 负责 —— 一次只把一个族放进 `sys.path`。
+The four `baselines/` subdirectories were written by the four group members
+independently. **File names and relative paths inside them are unchanged on purpose**:
+two of the families import their helpers by bare name (`import board`,
+`from evaluate import evaluate`), so renaming anything breaks them. Isolation is the
+harness's job — it puts one family on `sys.path` at a time.
 
-## 3. 安装
+## 3. Install
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt      # numpy + numba
 ```
 
-`official/requirements.txt` 是作业方给出的完整环境快照（含与本作业无关的包），
-原样保留以备核对；实际只需要上面两个。
+`official/requirements.txt` is the course's full environment snapshot (it also pins
+packages unrelated to this assignment). It is kept verbatim for reference; only the
+two packages above are needed.
 
-## 4. 跑起来
+## 4. Running
 
 ```bash
-# 跑一局：提交件执攻，HK 最强基线执守（每方整局 60 s 正式时限）
+# one game: the submission attacks, the strongest HK baseline defends
+# (each side gets 60 s for the whole game, as in the competition)
 python harness/run_match.py \
     --attacker ours/Team36.py \
     --defender baselines/hk_hybrid_mcts/M10_v2.py
 
-# 换边再来一局，并把结果写成 JSON
+# the same pairing with colours swapped, writing the result as JSON
 python harness/run_match.py \
     --attacker baselines/hk_hybrid_mcts/M10_v2.py \
     --defender ours/Team36.py --seed 7 --record /tmp/game.json
 
-# 检查全部 22 个入口能否加载并走出合法着法（实测约 4 分钟，numba 首次编译占大头）
+# load all 22 entry points and ask each for one legal attacking and defending move
+# (measured at ~4 minutes; numba's first-use compilation dominates)
 python harness/check_agents.py
 ```
 
-打包时跑过一次全量检查：**22 / 22 通过**，逐台的耗时与首着记在
-[docs/VERIFICATION.md](docs/VERIFICATION.md)。这只能说明代码能跑，不说明棋力。
+One full sweep was run when the repository was packaged: **22 / 22 passed**, with
+per-agent timings and opening moves recorded in
+[docs/VERIFICATION.md](docs/VERIFICATION.md). It shows the code loads and moves
+legally. It says nothing about playing strength.
 
-`--time-budget` 只用于连通性冒烟测试。它**不能**让 HK 与 zzx 两族变快：这两族的内部预算
-（57.5 s / 58.8 s）写死在类的属性里，缩短裁判时限只会让它们判负。要测棋力就用默认的 60 s。
+`--time-budget` is for smoke tests only. It **cannot** speed up the HK and zzx
+families: their internal budgets (57.5 s and 58.8 s) are fixed attributes of their
+classes, so shortening the referee's limit only makes them lose on time. Use the
+default 60 s for anything that measures strength.
 
-## 5. 对局结果
+## 5. Match results
 
-三批实验共用同一套口径：官方裁判、双方各 60 s（整局累计）、两局换边、胜 2 / 和 1 / 负 0。
-每批的完整方法与逐局记录见各自目录。
+All three batches share one protocol: official referee, 60 s per side for the whole
+game, two games per pairing with colours swapped, 2 points for a win, 1 for a draw,
+0 for a loss. Each directory documents its own method and keeps the per-game record.
 
-| 批次 | 局数 | 内容 | 文件 |
+| Batch | Games | Contents | File |
 |---|---:|---|---|
-| `results/arena20` | 380 | 20 台跨族循环赛（本组 5 + HK 5 + 组内分享 5 + tablut代码(1) 5），每台 19 个对手各 2 局 | [REPORT.md](results/arena20/REPORT.md) |
-| `results/champion-vs-top5` | 30 | 提交件与前五名的六强循环，各 2 局 | [REPORT.md](results/champion-vs-top5/REPORT.md) |
-| `results/combined21` | 410 | 上两批合并，21 台按场均积分排名 | [SUMMARY.md](results/combined21/SUMMARY.md) |
+| `results/arena20` | 380 | 20-agent cross-family round robin (our 5 + HK 5 + teammate 5 + teammate 5), each agent meeting 19 opponents twice | [REPORT.md](results/arena20/REPORT.md) |
+| `results/champion-vs-top5` | 30 | the submission against the top five, six-agent round robin | [REPORT.md](results/champion-vs-top5/REPORT.md) |
+| `results/combined21` | 410 | the two batches merged, 21 agents ranked by points per game | [SUMMARY.md](results/combined21/SUMMARY.md) |
 
-按场均积分（两批局数不同，故用场均）：
+Ranked by points per game (the two batches differ in length, so an average is the
+only fair comparison):
 
-| 排名 | 智能体 | 归属 | 局 | 积分 | 场均 |
+| Rank | Agent | Owner | Games | Points | Per game |
 |---:|---|---|---:|---:|---:|
-| 1 | M10_v2 旗舰混合 | HK | 48 | 84 | 1.75 |
-| 2 | M07_v2 混合两层战术 | HK | 48 | 75 | 1.56 |
-| 3 | **Team36（本提交件）** | HK / 本组 | 10 | 15 | 1.50 |
-| 4 | M04_v2 渐进拓宽 PW | HK | 48 | 57 | 1.19 |
+| 1 | M10_v2 flagship hybrid | HK | 48 | 84 | 1.75 |
+| 2 | M07_v2 wide-root tactical hybrid | HK | 48 | 75 | 1.56 |
+| 3 | **Team36 (this submission)** | HK / ours | 10 | 15 | 1.50 |
+| 4 | M04_v2 progressive widening | HK | 48 | 57 | 1.19 |
 
-按组员合并的场均积分：HK 1.39、组内分享 1.02、zzx 0.98、tablut代码(1) 0.53。
-本组（zzx）的 α–β 家族在执守上并不弱，差距集中在执攻 —— 这也是选型时转向混合方案的实测依据。
+Averaged by owner: HK 1.39, teammate 1.02, zzx 0.98, teammate 0.53. Our own α–β family
+(zzx) is not weak when defending; the gap is concentrated in attacking, which is what
+pushed the final choice towards the hybrid design.
 
-> 上述三批是**报告之外的补充实验**，用于在提交前横向核对四族水平。
-> 报告正文的复赛 100 局与 12 套对照实验另有记录，其汇总与逐局文件由写报告的同学保存，
-> 汇总数字与这里的分开统计，不可混用。
+> These three batches are **supplementary experiments run outside the report**, to
+> check the four families against each other before submitting. The report's 100-game
+> knockout and its 12-set controlled experiments are recorded separately by the member
+> who wrote the report. The two sets use different game counts, opponent pools and
+> formats and must not be pooled.
 
-## 6. 已知边界
+## 6. Known gaps
 
-- **早期变体未归档。** HK 的 M01–M06 只留下了比赛记录，源码没有保留（其中 M04 的 v2 保留在
-  `baselines/hk_hybrid_mcts/`）。报告中涉及 M01–M06 的曲线无法从本仓库重跑。
-- **两族的内部时限不可调。** 见第 4 节最后一段。
-- **`results/` 是补充实验。** 报告正文的 100 局复赛成绩不在这里，见第 5 节末尾的说明。
-- 逐局棋谱只保留合并后的 `games.jsonl`；分片文件（`games.shard-*.jsonl`）是同一批数据的中间态，未入库。
+- **Early variants are not archived.** Only the match record survives for HK's
+  M01–M06; their source was not kept (M04's v2 is here). The M01–M06 curve in the
+  report cannot be rerun from this repository.
+- **Two families' internal budgets are not adjustable.** See the last paragraph of §4.
+- **`results/` holds supplementary experiments.** The report's 100-game knockout is not
+  here; see the note at the end of §5.
+- Only the merged `games.jsonl` is kept. The shard files (`games.shard-*.jsonl`) were
+  an intermediate state of the same data and are not committed.
 
-## 7. 许可与声明
+## 7. Licence and disclosure
 
-课程作业提交件，版权归第 36 组四位成员所有；仅供评分与复核，不授权再分发或再使用。
-若需引用，见 [LICENSE](LICENSE)。
+Coursework submission. Copyright belongs to the four members of group 36; provided for
+marking and verification only, with no permission to redistribute or reuse. See
+[LICENSE](LICENSE).
 
-生成式 AI 的使用范围已在报告 §5 与致谢中说明。
+The use of generative AI is disclosed in §5 and the acknowledgements of the report.
