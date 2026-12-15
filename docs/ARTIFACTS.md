@@ -5,25 +5,26 @@ explicitly marked below as *not in this repository*. The marked entries are not
 oversights, they are the boundary: better to state what is missing than to let a reader
 assume it is all here.
 
-## 1. Fingerprint of the submission
+## 1. Fingerprints of the submission and the two archived files
 
-| Item | Value |
-|---|---|
-| File | `ours/Team36.py` |
-| Bytes | 77,971 |
-| SHA-256 (first 16) | `4f5cbb8e7cf51d9f` |
-| SHA-256 (full) | `4f5cbb8e7cf51d9f49eb26c3693502656f4cf72a58e16d7d9977b68e5e48c691` |
-| Lines | 2103 |
+| File | Bytes | Lines | SHA-256 (first 16) |
+|---|---:|---:|---|
+| `ours/Team36.py` — the submission (M10X) | 64,890 | 1963 | `6ee0251f92e4ea2a` |
+| `stage1/TeamXX_Champion.py` — superseded Stage-1 champion | 77,971 | 2103 | `4f5cbb8e7cf51d9f` |
+| `verification/verify_team36.py` — rule-equivalence check | 6,813 | 155 | `744f14be01c313ba` |
 
-This is the prefix the report's appendix cites. To check:
+`6ee0251f92e4ea2a` is the prefix the report's §3.1 and appendix cite. To check:
 
 ```bash
-shasum -a 256 ours/Team36.py | cut -c1-16     # → 4f5cbb8e7cf51d9f
+shasum -a 256 ours/Team36.py | cut -c1-16     # → 6ee0251f92e4ea2a
 ```
 
-**It is a file-level fingerprint: renaming or reformatting invalidates it.** The copy
-here is byte-identical to the file that was submitted; only the name changed, from
-`TeamXX_Champion.py` to the `Team36.py` the assignment requires.
+**It is a file-level fingerprint: renaming, reformatting or editing a single byte
+invalidates it.** The copy here is byte-identical to the file that was submitted.
+
+The other two are archive files. The champion is kept because
+`results/champion-vs-top5` records its games as C1; the verification script is kept
+because the report cites it by name.
 
 ## 2. Fingerprints of the four baseline families
 
@@ -94,24 +95,26 @@ bare name (`from finalists import ...`).
 `README.md` and `nb_results_preliminary_*.{json,md}` in the same directory are the
 family's own 90-game preliminary record, kept as written.
 
-## 3. Report tables ↔ files here
+## 3. Report sections ↔ files here
 
 | Report location | Reproducible here | Corresponding file |
 |---|---|---|
-| §2.4 clock comparison (12 s screening / 60 s formal) | no | held by the member who wrote the report; the 12 s figure comes from *lowering the internal budget* to 12 s, a different protocol from the 60 s here |
-| §4 knockout, 100 games (5-group round robin) | no | as above; there is also a separate 270-game preliminary record |
-| Fig. 1 (score rate and attack/defence split) | no | same source as §2.4 |
-| Fig. 2 (five-group head-to-head matrix) | no | same source as §4 |
-| Fig. 3(a) (M01–M10, 90 games) | **partly** | only the v2 source of M04/M07/M08/M09/M10; M01–M03, M05 and M06 are not archived, see §5 |
-| Fig. 3(b) (attack/defence split before and after) | no | same as §2.4 |
-| Fig. 4 (IPS / structure scatter) | no | from the 80-game LOO experiment, not in this repository |
-| Table A1 (final agent hyperparameters) | **yes** | `ours/Team36.py`: `c_explore 1.55`, `prior_temp 30.0`, `draw_contempt 0.38`, `14×10`, `eval_tier 3`, `batch 48`, `57.5 s`, `max_nodes 800000` |
-| Table A2 (12 sets × 50 games) | no | held by the member who wrote the report |
+| §2.3 four mechanisms (transposition table, PVS/LMR, quiescence, single-line escape, asymmetric evaluation) | **yes** | `ours/Team36.py`; the mechanism table with line numbers is in `ours/README.md` |
+| §2.4 time management (57.2 s cap, per-move budget, soft/hard deadlines, 4,096-node clock check) | **yes** | `ours/Team36.py` lines 1679, 1755, 1104 and 1235 |
+| §3.1 zero-heap buffers, warm-up, no `cache=True` | **yes** | `ours/Team36.py`: `__init__` (1656), `_warmup_jit` (1728) |
+| Figure 1 (kernel layout, class structure, per-move control flow) | **yes** | same file |
+| §3.2 dual Zobrist hashing and rule equivalence | **yes** | `ours/Team36.py` (157, 337) and `verification/verify_team36.py` |
+| §3.3 evaluation weights, move ordering, Algorithm 1 | **yes** | `ours/Team36.py`: weights 721–767, `score_ab_moves` (1020), `pick_next_move` (1071), `_select_move` (1787) |
+| Table A1 (core hyperparameters of M10X) | **yes** | `ours/README.md`, with the line number of every parameter |
+| Table A2, rule-equivalence row | **yes** | output of `verification/verify_team36.py`, see `verification/README.md` |
+| Table A2, tournament rows (542 games across Stages 1 and 2) | no | raw logs are in the submission package, not here |
+| §4.1 and Figure 2 (72-game nine-agent benchmark) | no | as above |
+| §4.2, Table 2 and Figure 4 (80-game leave-one-out ablation) | no | as above |
+| Figure 3 (Stage-1 preliminary experiments) | **partly** | only the v2 source of M04/M07/M08/M09/M10; M01–M03, M05 and M06 are not archived, see §5 |
 
-The six "no" entries all come from the report's own knockout and controlled experiments.
-Their summary tables and per-game records are stored elsewhere in the submission and
-**must not be pooled with the supplementary leagues in §4** — different game counts,
-opponent pools and formats.
+The "no" entries all come from the report's own benchmark and ablation runs. Their
+per-game records are stored with the submission package and **must not be pooled with
+the supplementary leagues in §4** — different game counts, opponent pools and formats.
 
 ## 4. Supplementary leagues (unique to this repository)
 
@@ -120,8 +123,8 @@ games per pairing with colours swapped, 2 / 1 / 0 for win / draw / loss):
 
 | Directory | Games | Coverage | Purpose |
 |---|---:|---|---|
-| `results/arena20/` | 380 | 20 agents, two games per pairing | judge the real level of the four families; table in `REPORT.md` |
-| `results/champion-vs-top5/` | 30 | submission + top five, two games per pairing | where the submission sits among strong opponents |
+| `results/arena20/` | 380 | 20 agents (zzx 5, HK 5, GCX 5, GLL 5), two games per pairing | judge the real level of the four families; table in `REPORT.md` |
+| `results/champion-vs-top5/` | 30 | the Stage-1 champion (C1) plus the top five, two games per pairing | where the champion sat among strong opponents |
 | `results/combined21/` | 410 | 21 agents merged, ranked by points per game | everything in one table |
 
 Each batch has `games.csv` (per-game summary), `games.jsonl` (per-game record with the
@@ -129,16 +132,23 @@ final board) and `standings.csv`. The "version fingerprints" table in
 `arena20/REPORT.md` is **computed per family** (all five members show the same string)
 and cannot distinguish variants within a family; use the per-file fingerprints in §2.
 
+C1 is `stage1/TeamXX_Champion.py`. The submitted M10X did not play in any of these
+three batches.
+
 ## 5. What is not archived
 
 - **HK's M01–M06.** Only `baselines/hk_hybrid_mcts/match_log.txt` survives;
-  the source was not saved. The ten-scheme, 90-game curve in the report's Fig. 3(a)
+  the source was not saved. The ten-scheme, 90-game curve in the report's Figure 3(a)
   therefore **cannot be rerun here** — only the five archived versions can.
-- **The 12 s internal-budget tier.** The `Player` classes here fix the internal budget at
-  57.5 s (submission) and 58.8 s (the five HK versions) and expose it as no parameter,
-  so the short-clock screening tier of §2.4 cannot be reproduced from the command line.
-- **The two original records of the encircled defender losses.** They are in the
-  report's evidence bundle, not here (experiment records rather than code).
+- **The 12 s screening tier of the Stage-1 comparison.** The `Player` classes here fix
+  the internal budget (57.2 s for the submission, 57.5 s for the champion, 58.8 s for
+  the five HK versions) and expose it as no parameter, so the short-clock tier of
+  Figure 3(b) cannot be reproduced from the command line.
+- **The report's own match records.** The 72-game benchmark, the 80-game ablation and
+  the 542 games summarised in Table A2 are not in this repository; the code that
+  produced them is the submission itself plus the baselines here.
+- **The replayed loss records.** They are in the report's evidence bundle, not here
+  (experiment records rather than code).
 
 ## 6. Recomputing the fingerprints
 
@@ -146,6 +156,9 @@ and cannot distinguish variants within a family; use the per-file fingerprints i
 # one file
 shasum -a 256 ours/Team36.py
 
+# the submission and the two archived files
+shasum -a 256 ours/Team36.py stage1/TeamXX_Champion.py verification/verify_team36.py
+
 # every entry point in the repository
-find ours baselines -name "*.py" -maxdepth 3 -exec shasum -a 256 {} + | sort -k2
+find ours stage1 baselines -name "*.py" -maxdepth 3 -exec shasum -a 256 {} + | sort -k2
 ```

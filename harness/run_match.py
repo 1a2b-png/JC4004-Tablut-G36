@@ -108,8 +108,9 @@ def main() -> int:
         """Pass only the keywords the agent actually accepts.
 
         ``time_budget`` has to follow ``--time-budget`` too: a shortened smoke
-        test that still lets the agent think for 57.5 s would lose on the clock,
-        which says nothing about the agent.
+        test that still lets an agent think for its fixed internal budget
+        (57.2-58.8 s in this repository) would lose on the clock, which says
+        nothing about the agent.
         """
         accepted = inspect.signature(cls.__init__).parameters
         keyword = any(p.kind is inspect.Parameter.VAR_KEYWORD

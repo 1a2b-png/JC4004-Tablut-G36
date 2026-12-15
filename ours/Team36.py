@@ -1,54 +1,43 @@
 """
-Core Numba-accelerated Tablut game engine, evaluation functions, and Hybrid MCTS.
-Strictly uses only Python standard library, numpy, and numba (all in requirements.txt).
-100% rule-compatible with official Tablut.py (JC4004 2026-27).
+JC4004 Tablut AI — Team36 (M10X).
+Standalone Numba-accelerated PVS engine with symmetric dual-trigger quiescence,
+O(9) unblockable-ray guards, and role-asymmetric evaluation.
 """
 
-import math
 import random
 import time
 import numpy as np
-from numba import njit
+from numba import njit, objmode
 
-# Piece encoding
-EMPTY = np.int8(0)
+# =====================================================================
+# Constants & Precomputed Lookup Tables
+# =====================================================================
 ATTACKER = np.int8(1)
 DEFENDER = np.int8(2)
 KING = np.int8(3)
 CASTLE = np.int8(4)
 
-# Turns
-TURN_ATT = np.int8(0)
-TURN_DEF = np.int8(1)
+INF_SCORE = np.int32(2000000)
+MATE_SCORE = np.int32(1000000)
+MATE_THRESH = np.int32(900000)
+FORCED_2PLY = np.int32(500000)
+FORCED_THRESH = np.int32(400000)
 
-# Terminal results
-RES_ONGOING = np.int8(0)
-RES_ATT_WIN = np.int8(1)
-RES_DEF_WIN = np.int8(2)
-RES_DRAW = np.int8(3)
+# 1,048,576-entry Transposition Table (~26 MB pre-allocated in __init__)
+TT_BITS = 20
+TT_SIZE = 1 << TT_BITS
+TT_MASK = np.uint64(TT_SIZE - 1)
+TT_EXACT = np.int8(1)
+TT_LOWER = np.int8(2)
+TT_UPPER = np.int8(3)
+MAX_PLY = 64
+MAX_MOVES = 256
 
-# Selection modes
-SEL_UCT = 0
-SEL_PUCT = 1
-
-# Leaf evaluation modes
-LEAF_RANDOM_ROLLOUT = 0
-LEAF_HEURISTIC_ROLLOUT = 1
-LEAF_STATIC_TACTICAL = 2
-LEAF_MINIMAX_2PLY = 3
-LEAF_STATIC_PLUS = 4
-
-# Evaluation tiers
-EVAL_BASIC = 0
-EVAL_DIST = 1
-EVAL_STRATEGIC = 2
-EVAL_STRATEGIC_V2 = 3
-
-# Directions: up, left, down, right (matching Tablut.py dir_row=[-1,0,1,0], dir_col=[0,-1,0,1])
+# Directions: up, left, down, right (matching Tablut.py)
 DR = np.array([-1, 0, 1, 0], dtype=np.int8)
 DC = np.array([0, -1, 0, 1], dtype=np.int8)
 
-# Precompute Zobrist table identical to Tablut.py (ZOBRIST_SEED = 42)
+
 def _build_zobrist_table():
     rng = random.Random(42)
     table = np.zeros((81, 3, 2), dtype=np.uint64)
@@ -58,9 +47,9 @@ def _build_zobrist_table():
                 table[sq, piece, turn] = np.uint64(rng.getrandbits(64))
     return table
 
+
 ZOBRIST_TABLE = _build_zobrist_table()
 
-# Precompute orthogonal neighbor lookup and castle-cross mask
 CASTLE_CROSS = np.zeros(81, dtype=np.int8)
 for _sq in (31, 39, 40, 41, 49):
     CASTLE_CROSS[_sq] = 1
@@ -71,7 +60,11 @@ for _r in range(9):
         if _r == 0 or _r == 8 or _c == 0 or _c == 8:
             EDGE_MASK[_r * 9 + _c] = 1
 
-# Good attacker blockade ring squares (near edges/corners that restrict king rays)
+EDGE_DIST = np.zeros(81, dtype=np.int8)
+for _r in range(9):
+    for _c in range(9):
+        EDGE_DIST[_r * 9 + _c] = min(_r, 8 - _r, _c, 8 - _c)
+
 BLOCKADE_BONUS = np.zeros(81, dtype=np.int8)
 for _r in range(9):
     for _c in range(9):
@@ -83,8 +76,43 @@ for _r in range(9):
             BLOCKADE_BONUS[_r * 9 + _c] = 1
 
 
+def _build_d4_tables():
+    sym = np.zeros((8, 81), dtype=np.int8)
+    for r in range(9):
+        for c in range(9):
+            sq = r * 9 + c
+            coords = (
+                (r, c),
+                (c, 8 - r),
+                (8 - r, 8 - c),
+                (8 - c, r),
+                (r, 8 - c),
+                (8 - r, c),
+                (c, r),
+                (8 - c, 8 - r),
+            )
+            for k in range(8):
+                nr, nc = coords[k]
+                sym[k, sq] = nr * 9 + nc
+    return sym
+
+
+D4_SQ = _build_d4_tables()
+
+INIT_PY_BOARD = [
+    ['.', '.', '.', 'A', 'A', 'A', '.', '.', '.'],
+    ['.', '.', '.', '.', 'A', '.', '.', '.', '.'],
+    ['.', '.', '.', '.', 'D', '.', '.', '.', '.'],
+    ['A', '.', '.', '.', 'D', '.', '.', '.', 'A'],
+    ['A', 'A', 'D', 'D', 'K', 'D', 'D', 'A', 'A'],
+    ['A', '.', '.', '.', 'D', '.', '.', '.', 'A'],
+    ['.', '.', '.', '.', 'D', '.', '.', '.', '.'],
+    ['.', '.', '.', '.', 'A', '.', '.', '.', '.'],
+    ['.', '.', '.', 'A', 'A', 'A', '.', '.', '.'],
+]
+
+
 def board_from_py(py_board):
-    """Convert 9x9 Python list board from Tablut.py into (int8[81], king_pos, n_att, n_def)."""
     arr = np.zeros(81, dtype=np.int8)
     king_pos = -1
     n_att = 0
@@ -109,15 +137,33 @@ def board_from_py(py_board):
     return arr, king_pos, n_att, n_def
 
 
+INIT_BOARD_ARR, _, _, _ = board_from_py(INIT_PY_BOARD)
+
+
+# =====================================================================
+# Verified Core Rule Engine (@njit) — 100% Equivalent to Tablut.py
+# =====================================================================
 @njit
 def compute_hash(board, turn, zobrist):
-    """Bit-exact Zobrist hash matching Tablut.py."""
     h = np.uint64(0)
     for sq in range(81):
         p = board[sq]
         if p == 1 or p == 2 or p == 3:
             h ^= zobrist[sq, p - 1, turn]
     return h
+
+
+@njit
+def compute_dual_hash(board, zobrist):
+    h0 = np.uint64(0)
+    h1 = np.uint64(0)
+    for sq in range(81):
+        p = board[sq]
+        if p == 1 or p == 2 or p == 3:
+            pm = p - 1
+            h0 ^= zobrist[sq, pm, 0]
+            h1 ^= zobrist[sq, pm, 1]
+    return h0, h1
 
 
 @njit
@@ -130,7 +176,6 @@ def hash_in_array(h, hist, hist_len):
 
 @njit
 def generate_moves(board, turn, moves_out):
-    """Generate all legal moves into moves_out (int32[256]). Returns count."""
     count = 0
     for sq in range(81):
         p = board[sq]
@@ -194,41 +239,7 @@ def generate_moves(board, turn, moves_out):
 
 
 @njit
-def has_any_legal_move(board, turn):
-    """Fast O(pieces) check matching Tablut.py lines 211-230."""
-    for sq in range(81):
-        p = board[sq]
-        if turn == 0:
-            if p != 1:
-                continue
-        else:
-            if p != 2 and p != 3:
-                continue
-        r = sq // 9
-        c = sq % 9
-        for d in range(4):
-            nr = r + DR[d]
-            nc = c + DC[d]
-            if 0 <= nr < 9 and 0 <= nc < 9:
-                nsq = nr * 9 + nc
-                cell = board[nsq]
-                if cell == 0:
-                    return True
-                elif cell == 4:
-                    # Castle is at (4,4); opposite side is always in bounds
-                    nsq2 = (r + 2 * DR[d]) * 9 + (c + 2 * DC[d])
-                    if board[nsq2] == 0:
-                        return True
-    return False
-
-
-@njit
 def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
-    """
-    Apply a legal move in-place. Records captured squares/pieces in cap_sq/cap_pc (length 4).
-    Returns (new_king_pos, new_n_att, new_n_def, n_caps, moved_piece).
-    Exact semantic match to Tablut.py make_move + test_captures.
-    """
     src = move >> 7
     dst = move & 127
     piece = board[src]
@@ -254,15 +265,12 @@ def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
         if r2 < 0 or r2 >= 9 or c2 < 0 or c2 >= 9:
             continue
 
-        r1 = er + dr
-        c1 = ec + dc
-        sq1 = r1 * 9 + c1
+        sq1 = (er + dr) * 9 + (ec + dc)
         sq2 = r2 * 9 + c2
         p1 = board[sq1]
         p2 = board[sq2]
 
         if piece == 2 or piece == 3:
-            # Case 1: Defender or King captures Attacker
             if p1 == 1 and (p2 == 2 or p2 == 3 or p2 == 4):
                 board[sq1] = 0
                 cap_sq[n_caps] = sq1
@@ -270,7 +278,6 @@ def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
                 n_caps += 1
                 n_att -= 1
         else:
-            # Case 2: Attacker captures Defender
             if p1 == 2:
                 if p2 == 1 or p2 == 4:
                     board[sq1] = 0
@@ -279,7 +286,6 @@ def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
                     n_caps += 1
                     n_def -= 1
                 elif p2 == 3 and sq2 == 40:
-                    # Special case: King in castle surrounded by 3 attackers
                     surr = 0
                     if board[31] == 1:
                         surr += 1
@@ -295,7 +301,6 @@ def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
                         cap_pc[n_caps] = 2
                         n_caps += 1
                         n_def -= 1
-            # Case 3: Attacker captures King
             elif p1 == 3:
                 if CASTLE_CROSS[sq1] == 0:
                     if p2 == 1:
@@ -306,7 +311,6 @@ def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
                         king_pos = -1
                 else:
                     surr = 0
-                    # sq1 in {31,39,40,41,49}, all 4 orthogonal neighbors are in bounds
                     n0 = board[sq1 - 9]
                     if n0 == 1 or n0 == 4:
                         surr += 1
@@ -330,8 +334,22 @@ def apply_move_inplace(board, move, king_pos, n_att, n_def, cap_sq, cap_pc):
 
 
 @njit
+def update_dual_hash_after_move(h0, h1, move, moved_piece, cap_sq, cap_pc, n_caps, zobrist):
+    src = move >> 7
+    dst = move & 127
+    pm = moved_piece - 1
+    h0 ^= zobrist[src, pm, 0] ^ zobrist[dst, pm, 0]
+    h1 ^= zobrist[src, pm, 1] ^ zobrist[dst, pm, 1]
+    for i in range(n_caps):
+        csq = cap_sq[i]
+        cpm = cap_pc[i] - 1
+        h0 ^= zobrist[csq, cpm, 0]
+        h1 ^= zobrist[csq, cpm, 1]
+    return h0, h1
+
+
+@njit
 def undo_move_inplace(board, move, moved_piece, cap_sq, cap_pc, n_caps):
-    """Exact inverse of apply_move_inplace."""
     for i in range(n_caps):
         board[cap_sq[i]] = cap_pc[i]
     src = move >> 7
@@ -340,31 +358,18 @@ def undo_move_inplace(board, move, moved_piece, cap_sq, cap_pc, n_caps):
     board[src] = moved_piece
 
 
+# =====================================================================
+# Geometric Tactical Primitives (Unblockable 1-Ray Escape & Captures)
+# =====================================================================
 @njit
-def check_terminal_fast(board, next_turn, king_pos, n_att):
-    """Check win/loss/no-moves (without history repetition check)."""
-    if king_pos != -1:
-        if EDGE_MASK[king_pos] == 1:
-            return RES_DEF_WIN
-    else:
-        return RES_ATT_WIN
-    if n_att < 2:
-        return RES_DEF_WIN
-    if not has_any_legal_move(board, next_turn):
-        return RES_DRAW
-    return RES_ONGOING
-
-
-@njit
-def count_king_open_edges(board, king_pos):
-    """Count how many orthogonal rays from king_pos reach the board edge unobstructed."""
+def find_king_open_rays(board, king_pos):
     if king_pos < 0:
-        return 0
+        return 0, 0
     r = king_pos // 9
     c = king_pos % 9
-    open_cnt = 0
+    cnt = 0
+    mask = 0
 
-    # Up
     ok = True
     nr = r - 1
     nsq = king_pos - 9
@@ -376,23 +381,9 @@ def count_king_open_edges(board, king_pos):
         nr -= 1
         nsq -= 9
     if ok:
-        open_cnt += 1
+        cnt += 1
+        mask |= 1
 
-    # Down
-    ok = True
-    nr = r + 1
-    nsq = king_pos + 9
-    while nr < 9:
-        cell = board[nsq]
-        if cell != 0 and cell != 4:
-            ok = False
-            break
-        nr += 1
-        nsq += 9
-    if ok:
-        open_cnt += 1
-
-    # Left
     ok = True
     nc = c - 1
     nsq = king_pos - 1
@@ -404,9 +395,23 @@ def count_king_open_edges(board, king_pos):
         nc -= 1
         nsq -= 1
     if ok:
-        open_cnt += 1
+        cnt += 1
+        mask |= 2
 
-    # Right
+    ok = True
+    nr = r + 1
+    nsq = king_pos + 9
+    while nr < 9:
+        cell = board[nsq]
+        if cell != 0 and cell != 4:
+            ok = False
+            break
+        nr += 1
+        nsq += 9
+    if ok:
+        cnt += 1
+        mask |= 4
+
     ok = True
     nc = c + 1
     nsq = king_pos + 1
@@ -418,25 +423,82 @@ def count_king_open_edges(board, king_pos):
         nc += 1
         nsq += 1
     if ok:
-        open_cnt += 1
+        cnt += 1
+        mask |= 8
 
-    return open_cnt
+    return cnt, mask
+
+
+@njit
+def is_ray_blockable_by_attacker(board, king_pos, dir_idx):
+    kr = king_pos // 9
+    kc = king_pos % 9
+    dr = DR[dir_idx]
+    dc = DC[dir_idx]
+    nr = kr + dr
+    nc = kc + dc
+
+    if dr != 0:
+        while 0 <= nr < 9:
+            sq = nr * 9 + nc
+            if board[sq] == 0:
+                tc = nc - 1
+                tsq = sq - 1
+                while tc >= 0:
+                    cell = board[tsq]
+                    if cell == 1:
+                        return True
+                    elif cell != 0 and cell != 4:
+                        break
+                    tc -= 1
+                    tsq -= 1
+                tc = nc + 1
+                tsq = sq + 1
+                while tc < 9:
+                    cell = board[tsq]
+                    if cell == 1:
+                        return True
+                    elif cell != 0 and cell != 4:
+                        break
+                    tc += 1
+                    tsq += 1
+            nr += dr
+    else:
+        while 0 <= nc < 9:
+            sq = nr * 9 + nc
+            if board[sq] == 0:
+                tr = nr - 1
+                tsq = sq - 9
+                while tr >= 0:
+                    cell = board[tsq]
+                    if cell == 1:
+                        return True
+                    elif cell != 0 and cell != 4:
+                        break
+                    tr -= 1
+                    tsq -= 9
+                tr = nr + 1
+                tsq = sq + 9
+                while tr < 9:
+                    cell = board[tsq]
+                    if cell == 1:
+                        return True
+                    elif cell != 0 and cell != 4:
+                        break
+                    tr += 1
+                    tsq += 9
+            nc += dc
+    return False
 
 
 @njit
 def has_immediate_win(board, turn, king_pos, n_att, n_def):
-    """
-    Fast check: does `turn` have a 1-ply winning move?
-    Returns winning move code, or -1 if none.
-    """
     if king_pos < 0:
         return -1
 
     if turn == 1:
-        # 1. Can King reach an edge directly?
         kr = king_pos // 9
         kc = king_pos % 9
-        # Up
         nr = kr - 1
         nsq = king_pos - 9
         while nr >= 0:
@@ -447,7 +509,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                 return (king_pos << 7) | nsq
             nr -= 1
             nsq -= 9
-        # Down
         nr = kr + 1
         nsq = king_pos + 9
         while nr < 9:
@@ -458,7 +519,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                 return (king_pos << 7) | nsq
             nr += 1
             nsq += 9
-        # Left
         nc = kc - 1
         nsq = king_pos - 1
         while nc >= 0:
@@ -469,7 +529,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                 return (king_pos << 7) | nsq
             nc -= 1
             nsq -= 1
-        # Right
         nc = kc + 1
         nsq = king_pos + 1
         while nc < 9:
@@ -481,7 +540,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
             nc += 1
             nsq += 1
 
-        # 2. If n_att <= 4, can defender capture down to <2 attackers?
         if n_att <= 4:
             moves = np.empty(256, dtype=np.int32)
             cnt = generate_moves(board, 1, moves)
@@ -494,16 +552,10 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                 if na < 2:
                     return m
         return -1
-
     else:
-        # Attacker wins in 1 ply ONLY by capturing the King.
-        # Check empty squares adjacent to King that complete a capture.
         kr = king_pos // 9
         kc = king_pos % 9
-        in_cross = CASTLE_CROSS[king_pos] == 1
-
-        # Determine which adjacent empty square(s) would complete King capture
-        if in_cross:
+        if CASTLE_CROSS[king_pos] == 1:
             hostile = 0
             empty_target = -1
             for d in range(4):
@@ -515,7 +567,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                     empty_target = nsq
             if hostile != 3 or empty_target == -1:
                 return -1
-            # Can any attacker slide into empty_target?
             tr = empty_target // 9
             tc = empty_target % 9
             for d in range(4):
@@ -534,7 +585,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                     nc += dc
             return -1
         else:
-            # Non-cross King: need an attacker on one side and empty on opposite side
             for d in range(4):
                 dr = DR[d]
                 dc = DC[d]
@@ -546,7 +596,6 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
                     sq_opp = r_opp * 9 + c_opp
                     sq_tgt = r_tgt * 9 + c_tgt
                     if board[sq_opp] == 1 and board[sq_tgt] == 0:
-                        # Can any attacker slide to sq_tgt?
                         for d2 in range(4):
                             dr2 = DR[d2]
                             dc2 = DC[d2]
@@ -565,347 +614,30 @@ def has_immediate_win(board, turn, king_pos, n_att, n_def):
 
 
 @njit
-def evaluate_board(board, turn, king_pos, n_att, n_def, eval_tier):
-    """
-    Evaluate non-terminal board from ATTACKER's perspective in [0.0, 1.0].
-    (0.5 = balanced, >0.5 favors Attacker, <0.5 favors Defender.)
-    """
+def is_unblockable_defender_threat(board, king_pos, n_att, n_def):
     if king_pos < 0:
-        return 1.0
-    if EDGE_MASK[king_pos] == 1 or n_att < 2:
-        return 0.0
-
-    if eval_tier == EVAL_BASIC:
-        score = (n_att - 1.9 * n_def) * 0.18
-        return 1.0 / (1.0 + math.exp(-score))
-
-    kr = king_pos // 9
-    kc = king_pos % 9
-    open_edges = count_king_open_edges(board, king_pos)
-
-    # Check immediate tactical threat by side to move
-    if turn == 1 and open_edges >= 1:
-        return 0.02
-    if turn == 0 and open_edges >= 2:
-        # Unstoppable double escape threat unless attacker captures King right now
-        if has_immediate_win(board, 0, king_pos, n_att, n_def) >= 0:
-            return 0.98
-        return 0.04
-
-    # King surround count
-    surr_hostile = 0
-    surr_def = 0
-    for d in range(4):
-        nr = kr + DR[d]
-        nc = kc + DC[d]
-        if 0 <= nr < 9 and 0 <= nc < 9:
-            c_adj = board[nr * 9 + nc]
-            if c_adj == 1 or c_adj == 4:
-                surr_hostile += 1
-            elif c_adj == 2:
-                surr_def += 1
-
-    dist_edge = min(min(kr, 8 - kr), min(kc, 8 - kc))
-
-    if eval_tier == EVAL_DIST:
-        score = (
-            (n_att * 1.0 - n_def * 1.95) * 0.25
-            + dist_edge * 0.22
-            - open_edges * 1.15
-            + surr_hostile * 0.45
-            - surr_def * 0.15
-        )
-        return 1.0 / (1.0 + math.exp(-score))
-
-    # EVAL_STRATEGIC: rich asymmetric domain evaluation
-    # 1. Dynamic material value (low attacker count is dangerous)
-    att_val = n_att * 1.05
-    if n_att <= 6:
-        att_val -= (7 - n_att) * 0.45
-    def_val = n_def * 2.05
-    score = (att_val - def_val) * 0.28
-
-    # 2. King escape threats (direct + 1-move fork setup)
-    if open_edges == 1:
-        score -= 1.05 if turn == 0 else 2.80
-    elif open_edges >= 2:
-        score -= 3.20
-
-    # Scan King's legal landing squares to measure mobility & 2-ply escape forks
-    king_mob = 0
-    king_fork_sq = 0
-    king_single_escape_sq = 0
-    for d in range(4):
-        dr = DR[d]
-        dc = DC[d]
-        nr = kr + dr
-        nc = kc + dc
-        while 0 <= nr < 9 and 0 <= nc < 9:
-            sq = nr * 9 + nc
-            cell = board[sq]
-            if cell == 0:
-                king_mob += 1
-                # Check perpendicular rays from (nr, nc) to edge (fast!)
-                perp_open = 0
-                if dr != 0:
-                    # Check left & right
-                    ok = True
-                    tc = nc - 1
-                    while tc >= 0:
-                        bc = board[nr * 9 + tc]
-                        if bc != 0 and bc != 4:
-                            ok = False
-                            break
-                        tc -= 1
-                    if ok:
-                        perp_open += 1
-                    ok = True
-                    tc = nc + 1
-                    while tc < 9:
-                        bc = board[nr * 9 + tc]
-                        if bc != 0 and bc != 4:
-                            ok = False
-                            break
-                        tc += 1
-                    if ok:
-                        perp_open += 1
-                else:
-                    # Check up & down
-                    ok = True
-                    tr = nr - 1
-                    while tr >= 0:
-                        bc = board[tr * 9 + nc]
-                        if bc != 0 and bc != 4:
-                            ok = False
-                            break
-                        tr -= 1
-                    if ok:
-                        perp_open += 1
-                    ok = True
-                    tr = nr + 1
-                    while tr < 9:
-                        bc = board[tr * 9 + nc]
-                        if bc != 0 and bc != 4:
-                            ok = False
-                            break
-                        tr += 1
-                    if ok:
-                        perp_open += 1
-                if perp_open >= 2:
-                    king_fork_sq += 1
-                elif perp_open == 1:
-                    king_single_escape_sq += 1
-            elif cell != 4:
-                break
-            nr += dr
-            nc += dc
-
-    score -= king_mob * 0.08
-    score -= min(king_fork_sq, 3) * 0.55
-    score -= min(king_single_escape_sq, 4) * 0.16
-    if king_mob == 0:
-        score += 0.90
-
-    # 3. Rule-aware King capture / surround pressure
-    in_cross = CASTLE_CROSS[king_pos] == 1
-    if in_cross:
-        # Need 4 hostile neighbors (empty castle counts as 1)
-        if surr_hostile >= 3:
-            score += 1.65 if turn == 0 else 0.85
-        elif surr_hostile == 2:
-            score += 0.55
-        elif surr_hostile == 1:
-            score += 0.15
-        if king_pos == 40:
-            score += 0.30  # King still locked in castle favors attacker
+        return False
+    open_cnt, open_mask = find_king_open_rays(board, king_pos)
+    if open_cnt == 0:
+        return False
+    if open_cnt >= 2:
+        return has_immediate_win(board, 0, king_pos, n_att, n_def) < 0
+    d0 = 0
+    if (open_mask & 1) != 0:
+        d0 = 0
+    elif (open_mask & 2) != 0:
+        d0 = 1
+    elif (open_mask & 4) != 0:
+        d0 = 2
     else:
-        # Need 2 opposite attackers
-        if surr_hostile >= 2:
-            score += 1.25
-        elif surr_hostile == 1:
-            score += 0.55 if turn == 0 else 0.25
-        # Distance to edge matters more once King leaves castle
-        score += (dist_edge - 2.0) * 0.18
-
-    score -= surr_def * 0.14
-
-    # 4. Attacker blockade & positional cohesion
-    block_pts = 0
-    edge_guard_pts = 0
-    for sq in range(81):
-        p = board[sq]
-        if p == 1:
-            block_pts += BLOCKADE_BONUS[sq]
-            if eval_tier == EVAL_STRATEGIC_V2:
-                # Extra credit for attackers flanking King's row/col or near King
-                r = sq // 9
-                c = sq % 9
-                if abs(r - kr) <= 2 and abs(c - kc) <= 2:
-                    edge_guard_pts += 2
-                elif r == kr or c == kc:
-                    edge_guard_pts += 1
-
-    if eval_tier == EVAL_STRATEGIC_V2:
-        # Enhanced v2 weights: penalize King fork setups and unblocked rays harder for Attacker
-        score -= min(king_fork_sq, 4) * 0.40
-        score -= min(king_single_escape_sq, 4) * 0.10
-        score += block_pts * 0.035 + edge_guard_pts * 0.045
-        if open_edges == 1 and turn == 0:
-            score -= 0.35  # Even with attacker to move, 1 open edge demands a tempo to block
-    else:
-        score += block_pts * 0.025
-
-    # Clamp exponent for numerical stability
-    if score > 8.0:
-        score = 8.0
-    elif score < -8.0:
-        score = -8.0
-    return 1.0 / (1.0 + math.exp(-score))
+        d0 = 3
+    if not is_ray_blockable_by_attacker(board, king_pos, d0):
+        return has_immediate_win(board, 0, king_pos, n_att, n_def) < 0
+    return False
 
 
 @njit
-def score_moves_heuristic(board, turn, king_pos, n_att, n_def, moves, n_moves, scores_out):
-    """
-    Fast move scoring for PUCT priors, Progressive Widening sorting, and heuristic playouts.
-    Higher score = stronger tactical/strategic candidate.
-    """
-    kr = king_pos // 9
-    kc = king_pos % 9
-    cap_sq = np.empty(4, dtype=np.int8)
-    cap_pc = np.empty(4, dtype=np.int8)
-
-    # Identify king open-edge blocking rays if attacker's turn
-    king_open = count_king_open_edges(board, king_pos) if king_pos >= 0 else 0
-
-    for i in range(n_moves):
-        m = moves[i]
-        src = m >> 7
-        dst = m & 127
-        piece = board[src]
-        er = dst // 9
-        ec = dst % 9
-        s = 1.0
-
-        # Apply move quickly to inspect exact captures & terminal status
-        nk, na, nd, n_caps, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
-
-        if turn == 1:
-            # Defender move
-            if nk != -1 and EDGE_MASK[nk] == 1:
-                s = 1000.0
-            elif na < 2:
-                s = 950.0
-            else:
-                if n_caps > 0:
-                    s += 45.0 * n_caps
-                if piece == 3:
-                    # King move: check open rays from new square
-                    new_open = count_king_open_edges(board, nk)
-                    if new_open >= 2:
-                        s += 120.0
-                    elif new_open == 1:
-                        s += 38.0
-                    # Prefer moving toward edges when safe
-                    old_d = min(min(kr, 8 - kr), min(kc, 8 - kc))
-                    new_d = min(min(er, 8 - er), min(ec, 8 - ec))
-                    s += (old_d - new_d) * 8.0
-                    if src == 40:
-                        s += 10.0
-                else:
-                    # Defender piece move: did it open an edge ray for King?
-                    if (src // 9 == kr or src % 9 == kc) and not (er == kr or ec == kc):
-                        new_open = count_king_open_edges(board, nk)
-                        if new_open > king_open:
-                            s += 42.0 * (new_open - king_open)
-                    # Near king protection or edge-control
-                    dk = abs(er - kr) + abs(ec - kc)
-                    if dk == 1:
-                        s += 8.0
-                    elif dk == 2:
-                        s += 4.0
-        else:
-            # Attacker move
-            if nk < 0:
-                s = 1000.0
-            else:
-                if n_caps > 0:
-                    s += 55.0 * n_caps
-                # Blocking an open King ray to the edge!
-                if king_open > 0 and (er == kr or ec == kc):
-                    new_open = count_king_open_edges(board, nk)
-                    if new_open < king_open:
-                        s += 95.0 * (king_open - new_open)
-                # Moving adjacent to King (surround pressure)
-                dk = abs(er - kr) + abs(ec - kc)
-                if dk == 1:
-                    s += 32.0
-                    # Extra bonus if opposite side already has an attacker/castle
-                    opp_r = 2 * kr - er
-                    opp_c = 2 * kc - ec
-                    if 0 <= opp_r < 9 and 0 <= opp_c < 9:
-                        opp_p = board[opp_r * 9 + opp_c]
-                        if opp_p == 1 or opp_p == 4:
-                            s += 28.0
-                elif dk == 2:
-                    s += 8.0
-                s += BLOCKADE_BONUS[dst] * 2.5
-
-        undo_move_inplace(board, m, mp, cap_sq, cap_pc, n_caps)
-        scores_out[i] = s
-
-
-@njit
-def sort_moves_desc(moves, scores, n_moves):
-    """In-place insertion sort (fast for n_moves <= 160)."""
-    for i in range(1, n_moves):
-        km = moves[i]
-        ks = scores[i]
-        j = i - 1
-        while j >= 0 and scores[j] < ks:
-            moves[j + 1] = moves[j]
-            scores[j + 1] = scores[j]
-            j -= 1
-        moves[j + 1] = km
-        scores[j + 1] = ks
-
-
-@njit
-def scores_to_priors(scores, n_moves, temp, priors_out):
-    """Convert move scores to softmax prior probabilities."""
-    if n_moves == 0:
-        return
-    max_s = scores[0]
-    for i in range(1, n_moves):
-        if scores[i] > max_s:
-            max_s = scores[i]
-    total = 0.0
-    for i in range(n_moves):
-        v = (scores[i] - max_s) / temp
-        if v < -20.0:
-            v = -20.0
-        e = math.exp(v)
-        priors_out[i] = e
-        total += e
-    inv = 1.0 / total
-    for i in range(n_moves):
-        priors_out[i] *= inv
-
-
-@njit
-def xorshift64(state):
-    x = state
-    x ^= (x << np.uint64(13))
-    x ^= (x >> np.uint64(7))
-    x ^= (x << np.uint64(17))
-    return x
-
-
-@njit
-def has_defender_double_escape_threat(board, king_pos, n_att, n_def):
-    """
-    Fast check (when Defender is to move): can Defender in 1 move reach a position where
-    King has >= 2 unobstructed edge rays and Attacker has no immediate King capture?
-    """
+def has_defender_forced_escape(board, king_pos, n_att, n_def):
     if king_pos < 0:
         return False
     moves = np.empty(256, dtype=np.int32)
@@ -919,17 +651,19 @@ def has_defender_double_escape_threat(board, king_pos, n_att, n_def):
         m = moves[i]
         src = m >> 7
         dst = m & 127
-        # Only King moves or Defender moves leaving King's row/col can increase King's open edges
-        if src != king_pos and (src // 9 != kr and src % 9 != kc):
+        sr = src // 9
+        sc = src % 9
+        dr = dst // 9
+        dc = dst % 9
+        if src != king_pos and sr != kr and sc != kc and abs(dr - kr) > 1 and abs(dc - kc) > 1:
             continue
         nk, na, nd, nc, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
         found = False
         if nk >= 0:
             if EDGE_MASK[nk] == 1 or na < 2:
                 found = True
-            elif count_king_open_edges(board, nk) >= 2:
-                if has_immediate_win(board, 0, nk, na, nd) < 0:
-                    found = True
+            elif is_unblockable_defender_threat(board, nk, na, nd):
+                found = True
         undo_move_inplace(board, m, mp, cap_sq, cap_pc, nc)
         if found:
             return True
@@ -937,260 +671,897 @@ def has_defender_double_escape_threat(board, king_pos, n_att, n_def):
 
 
 @njit
-def playout_leaf(board, turn, king_pos, n_att, n_def, leaf_mode, eval_tier, rollout_depth, mm_w1, mm_w2, rng_state):
-    """
-    Evaluate a leaf node from ATTACKER's perspective in [0.0, 1.0].
-    Returns (value_for_attacker, new_rng_state).
-    """
-    # Always check terminal first
-    res = check_terminal_fast(board, turn, king_pos, n_att)
-    if res == RES_ATT_WIN:
-        return 1.0, rng_state
-    elif res == RES_DEF_WIN:
-        return 0.0, rng_state
-    elif res == RES_DRAW:
-        return 0.5, rng_state
-
-    if leaf_mode == LEAF_STATIC_TACTICAL:
-        # 1-ply immediate win check + strategic static eval
-        win_m = has_immediate_win(board, turn, king_pos, n_att, n_def)
-        if win_m >= 0:
-            return (1.0 if turn == 0 else 0.0), rng_state
-        return evaluate_board(board, turn, king_pos, n_att, n_def, eval_tier), rng_state
-
-    if leaf_mode == LEAF_STATIC_PLUS:
-        # Fast quiescence-gated tactical static leaf:
-        # 1. Immediate 1-ply win check
-        win_m = has_immediate_win(board, turn, king_pos, n_att, n_def)
-        if win_m >= 0:
-            return (1.0 if turn == 0 else 0.0), rng_state
-        # 2. If Defender to move, check 1-ply double-escape fork threat
-        if turn == 1 and has_defender_double_escape_threat(board, king_pos, n_att, n_def):
-            return 0.05, rng_state
-        # 3. If King has an open edge or >=2 attackers nearby, do narrow 2-ply verification
-        open_e = count_king_open_edges(board, king_pos)
-        if open_e >= 1:
-            val = minimax_tactical_2ply(board, turn, king_pos, n_att, n_def, eval_tier, 8, 6, True)
-            return val, rng_state
-        return evaluate_board(board, turn, king_pos, n_att, n_def, eval_tier), rng_state
-
-    if leaf_mode == LEAF_MINIMAX_2PLY:
-        # Hybrid selective 2-ply tactical Alpha-Beta at leaf
-        detect_fork = (eval_tier == EVAL_STRATEGIC_V2)
-        val = minimax_tactical_2ply(board, turn, king_pos, n_att, n_def, eval_tier, mm_w1, mm_w2, detect_fork)
-        return val, rng_state
-
-    # Rollout modes (random or epsilon-greedy heuristic)
-    b = board.copy()
-    t = turn
-    kp = king_pos
-    na = n_att
-    nd = n_def
-    moves = np.empty(256, dtype=np.int32)
-    scores = np.empty(256, dtype=np.float64)
-    cap_sq = np.empty(4, dtype=np.int8)
-    cap_pc = np.empty(4, dtype=np.int8)
-
-    for _ in range(rollout_depth):
-        if leaf_mode == LEAF_HEURISTIC_ROLLOUT:
-            win_m = has_immediate_win(b, t, kp, na, nd)
-            if win_m >= 0:
-                return (1.0 if t == 0 else 0.0), rng_state
-
-        cnt = generate_moves(b, t, moves)
-        if cnt == 0:
-            return 0.5, rng_state
-
-        rng_state = xorshift64(rng_state)
-        if leaf_mode == LEAF_RANDOM_ROLLOUT:
-            chosen = moves[int(rng_state % np.uint64(cnt))]
+def is_capture_candidate(board, move, turn):
+    src = move >> 7
+    dst = move & 127
+    er = dst // 9
+    ec = dst % 9
+    for d in range(4):
+        dr = DR[d]
+        dc = DC[d]
+        r2 = er + 2 * dr
+        c2 = ec + 2 * dc
+        if r2 < 0 or r2 >= 9 or c2 < 0 or c2 >= 9:
+            continue
+        sq2 = r2 * 9 + c2
+        if sq2 == src:
+            continue
+        sq1 = (er + dr) * 9 + (ec + dc)
+        p1 = board[sq1]
+        p2 = board[sq2]
+        if turn == 1:
+            if p1 == 1 and (p2 == 2 or p2 == 3 or p2 == 4):
+                return True
         else:
-            # 85% heuristic best among sampled/all moves, 15% random
-            if (rng_state & np.uint64(1023)) < np.uint64(154):
-                rng_state = xorshift64(rng_state)
-                chosen = moves[int(rng_state % np.uint64(cnt))]
-            else:
-                score_moves_heuristic(b, t, kp, na, nd, moves, cnt, scores)
-                best_idx = 0
-                best_s = scores[0]
-                for i in range(1, cnt):
-                    if scores[i] > best_s:
-                        best_s = scores[i]
-                        best_idx = i
-                chosen = moves[best_idx]
+            if p1 == 2 and (p2 == 1 or p2 == 4 or (sq2 == 40 and p2 == 3)):
+                return True
+            if p1 == 3:
+                if CASTLE_CROSS[sq1] == 0:
+                    if p2 == 1:
+                        return True
+                else:
+                    return True
+    return False
 
-        kp, na, nd, _, _ = apply_move_inplace(b, chosen, kp, na, nd, cap_sq, cap_pc)
-        t = np.int8(1 - t)
 
-        if kp < 0:
-            return 1.0, rng_state
-        if EDGE_MASK[kp] == 1 or na < 2:
-            return 0.0, rng_state
+# =====================================================================
+# Evaluation, Quiescence, and Numba PVS + TT + LMR Engine
+# =====================================================================
+@njit
+def is_time_up(deadline):
+    with objmode(now="float64"):
+        now = time.perf_counter()
+    return now >= deadline
 
-    return evaluate_board(b, t, kp, na, nd, eval_tier), rng_state
+
+# =====================================================================
+# Role-Asymmetric Evaluation Weights & Helpers (@njit)
+# =====================================================================
+# Material weights (Attacker role refuses 2-for-1 attrition; Defender role guards bodyguards)
+W_ATT_SOLDIER_A = np.int32(110)
+W_DEF_SOLDIER_A = np.int32(140)
+W_ATT_SCARCITY9_A = np.int32(45)
+W_ATT_SCARCITY6_A = np.int32(65)
+W_DEF_SCARCITY4_A = np.int32(60)
+
+W_ATT_SOLDIER_D = np.int32(95)
+W_DEF_SOLDIER_D = np.int32(185)
+W_ATT_SCARCITY6_D = np.int32(80)
+W_DEF_SCARCITY4_D = np.int32(70)
+
+# King escape, mobility, fork & latent ray-battery weights
+W_OPEN_RAY_1 = np.int32(360)
+W_KING_MOB = np.int32(9)
+W_KING_FORK_DEF = np.int32(340)
+W_KING_FORK_ATT = np.int32(215)
+W_KING_SINGLE_DEF = np.int32(65)
+W_KING_SINGLE_ATT = np.int32(38)
+W_KING_IMMOBILE = np.int32(210)
+W_RAY_ATT_SEAL = np.int32(30)
+W_RAY_DEF_ONLY = np.int32(45)
+
+# Role-asymmetric King surround weights
+W_CROSS3_OPEN_A_ATT = np.int32(210)
+W_CROSS3_OPEN_A_DEF = np.int32(150)
+W_CROSS3_BLOCKED_A = np.int32(75)
+W_CROSS2_A = np.int32(55)
+W_CROSS1_A = np.int32(20)
+W_OUT2_A_ATT = np.int32(220)
+W_OUT2_A_DEF = np.int32(150)
+W_OUT1_A_ATT = np.int32(80)
+W_OUT1_A_DEF = np.int32(45)
+
+W_CROSS3_D_ATT = np.int32(560)
+W_CROSS3_D_DEF = np.int32(320)
+W_CROSS2_D = np.int32(125)
+W_CROSS1_D = np.int32(32)
+W_OUT2_D_ATT = np.int32(320)
+W_OUT2_D_DEF = np.int32(240)
+W_OUT1_D_ATT = np.int32(130)
+W_OUT1_D_DEF = np.int32(65)
+
+W_THRONE_BONUS = np.int32(40)
+W_EDGE_DIST = np.int32(32)
+W_SURR_DEF_GUARD = np.int32(32)
+W_BLOCKADE_MULT = np.int32(5)
+W_QUADRANT_RING = np.int32(22)
+
+
+@njit(inline="always")
+def count_perp_open(board, nr, nc, dr):
+    """Count open edge rays perpendicular to a King slide axis at square (nr, nc)."""
+    perp_open = 0
+    if dr != 0:
+        ok = True
+        tc = nc - 1
+        while tc >= 0:
+            bc = board[nr * 9 + tc]
+            if bc != 0 and bc != 4:
+                ok = False
+                break
+            tc -= 1
+        if ok:
+            perp_open += 1
+        ok = True
+        tc = nc + 1
+        while tc < 9:
+            bc = board[nr * 9 + tc]
+            if bc != 0 and bc != 4:
+                ok = False
+                break
+            tc += 1
+        if ok:
+            perp_open += 1
+    else:
+        ok = True
+        tr = nr - 1
+        while tr >= 0:
+            bc = board[tr * 9 + nc]
+            if bc != 0 and bc != 4:
+                ok = False
+                break
+            tr -= 1
+        if ok:
+            perp_open += 1
+        ok = True
+        tr = nr + 1
+        while tr < 9:
+            bc = board[tr * 9 + nc]
+            if bc != 0 and bc != 4:
+                ok = False
+                break
+            tr += 1
+        if ok:
+            perp_open += 1
+    return perp_open
 
 
 @njit
-def minimax_tactical_2ply(board, turn, king_pos, n_att, n_def, eval_tier, w1, w2, detect_fork):
+def eval_apex_attacker(board, turn, king_pos, n_att, n_def, root_role):
+    """Role-asymmetric linear integer evaluation from Attacker's perspective."""
+    if king_pos < 0:
+        return MATE_SCORE
+    if EDGE_MASK[king_pos] == 1 or n_att < 2:
+        return -MATE_SCORE
+
+    open_cnt, open_mask = find_king_open_rays(board, king_pos)
+    if turn == 1:
+        if open_cnt >= 1:
+            return np.int32(-920000)
+    else:
+        if open_cnt >= 2:
+            if has_immediate_win(board, 0, king_pos, n_att, n_def) >= 0:
+                return np.int32(920000)
+            return -FORCED_2PLY
+        elif open_cnt == 1:
+            d0 = 0
+            if (open_mask & 1) != 0:
+                d0 = 0
+            elif (open_mask & 2) != 0:
+                d0 = 1
+            elif (open_mask & 4) != 0:
+                d0 = 2
+            else:
+                d0 = 3
+            if not is_ray_blockable_by_attacker(board, king_pos, d0):
+                if has_immediate_win(board, 0, king_pos, n_att, n_def) >= 0:
+                    return np.int32(920000)
+                return -FORCED_2PLY
+
+    kr = king_pos // 9
+    kc = king_pos % 9
+
+    # 1. Role-asymmetric disciplined material + non-linear endgame scarcity
+    if root_role == 0:
+        score = W_ATT_SOLDIER_A * n_att - W_DEF_SOLDIER_A * n_def
+        if n_att <= 9:
+            score -= (10 - n_att) * W_ATT_SCARCITY9_A
+        if n_att <= 6:
+            score -= (7 - n_att) * W_ATT_SCARCITY6_A
+        if n_def <= 4:
+            score += (5 - n_def) * W_DEF_SCARCITY4_A
+    else:
+        score = W_ATT_SOLDIER_D * n_att - W_DEF_SOLDIER_D * n_def
+        if n_att <= 6:
+            score -= (7 - n_att) * W_ATT_SCARCITY6_D
+        if n_def <= 4:
+            score += (5 - n_def) * W_DEF_SCARCITY4_D
+
+    # 2. Active single open ray (blockable, costs Attacker a tempo)
+    if open_cnt == 1:
+        score -= W_OPEN_RAY_1
+
+    # 3. King mobility, 1-move fork squares, and latent ray-battery control
+    king_mob = 0
+    king_fork_sq = 0
+    king_single_sq = 0
+    ray_has_att = 0
+    ray_only_def = 0
+
+    for d in range(4):
+        dr = DR[d]
+        dc = DC[d]
+        nr = kr + dr
+        nc = kc + dc
+        blocked = False
+        saw_att = False
+        saw_def = False
+        while 0 <= nr < 9 and 0 <= nc < 9:
+            sq = nr * 9 + nc
+            cell = board[sq]
+            if not blocked:
+                if cell == 0:
+                    king_mob += 1
+                    perp_open = count_perp_open(board, nr, nc, dr)
+                    if perp_open >= 2:
+                        king_fork_sq += 1
+                    elif perp_open == 1:
+                        king_single_sq += 1
+                elif cell != 4:
+                    blocked = True
+                    if cell == 1:
+                        saw_att = True
+                    elif cell == 2:
+                        saw_def = True
+            else:
+                if cell == 1:
+                    saw_att = True
+                elif cell == 2:
+                    saw_def = True
+            nr += dr
+            nc += dc
+        if saw_att:
+            ray_has_att += 1
+        elif saw_def:
+            ray_only_def += 1
+
+    score -= king_mob * W_KING_MOB
+    if king_fork_sq > 3:
+        king_fork_sq = 3
+    if king_single_sq > 4:
+        king_single_sq = 4
+    score -= king_fork_sq * (W_KING_FORK_DEF if turn == 1 else W_KING_FORK_ATT)
+    score -= king_single_sq * (W_KING_SINGLE_DEF if turn == 1 else W_KING_SINGLE_ATT)
+    if king_mob == 0:
+        score += W_KING_IMMOBILE
+    score += ray_has_att * W_RAY_ATT_SEAL - ray_only_def * W_RAY_DEF_ONLY
+
+    # 4. Role-asymmetric King surround & fortress bodyguards
+    surr_hostile = 0
+    surr_def = 0
+    for d in range(4):
+        nr = kr + DR[d]
+        nc = kc + DC[d]
+        if 0 <= nr < 9 and 0 <= nc < 9:
+            c_adj = board[nr * 9 + nc]
+            if c_adj == 1 or c_adj == 4:
+                surr_hostile += 1
+            elif c_adj == 2:
+                surr_def += 1
+
+    if CASTLE_CROSS[king_pos] == 1:
+        if root_role == 0:
+            if surr_hostile >= 3:
+                if surr_def == 0:
+                    score += W_CROSS3_OPEN_A_ATT if turn == 0 else W_CROSS3_OPEN_A_DEF
+                else:
+                    score += W_CROSS3_BLOCKED_A
+            elif surr_hostile == 2:
+                score += W_CROSS2_A
+            elif surr_hostile == 1:
+                score += W_CROSS1_A
+        else:
+            if surr_hostile >= 3:
+                score += W_CROSS3_D_ATT if turn == 0 else W_CROSS3_D_DEF
+            elif surr_hostile == 2:
+                score += W_CROSS2_D
+            elif surr_hostile == 1:
+                score += W_CROSS1_D
+        if king_pos == 40:
+            score += W_THRONE_BONUS
+    else:
+        if root_role == 0:
+            if surr_hostile >= 2:
+                score += W_OUT2_A_ATT if turn == 0 else W_OUT2_A_DEF
+            elif surr_hostile == 1:
+                score += W_OUT1_A_ATT if turn == 0 else W_OUT1_A_DEF
+        else:
+            if surr_hostile >= 2:
+                score += W_OUT2_D_ATT if turn == 0 else W_OUT2_D_DEF
+            elif surr_hostile == 1:
+                score += W_OUT1_D_ATT if turn == 0 else W_OUT1_D_DEF
+        score += (int(EDGE_DIST[king_pos]) - 2) * W_EDGE_DIST
+
+    score -= surr_def * W_SURR_DEF_GUARD
+
+    # 5. Attacker proximity, blockade ring, and D4-symmetric quadrant containment
+    q0 = 0
+    q1 = 0
+    q2 = 0
+    q3 = 0
+    for sq in range(81):
+        if board[sq] == 1:
+            r = sq // 9
+            c = sq % 9
+            dist = abs(r - kr) + abs(c - kc)
+            if dist <= 5:
+                score += 12 - 2 * dist
+            score += int(BLOCKADE_BONUS[sq]) * W_BLOCKADE_MULT
+            if r <= kr and c <= kc:
+                q0 = 1
+            if r <= kr and c >= kc:
+                q1 = 1
+            if r >= kr and c <= kc:
+                q2 = 1
+            if r >= kr and c >= kc:
+                q3 = 1
+    score += (q0 + q1 + q2 + q3) * W_QUADRANT_RING
+
+    return np.int32(score)
+
+
+@njit
+def compute_draw_score(turn, n_att, n_def):
+    if turn == 0:
+        if n_att >= 8:
+            return np.int32(-190)
+        elif n_att >= 5:
+            return np.int32(-70)
+        return np.int32(70)
+    else:
+        if n_def >= 4 or n_att <= 8:
+            return np.int32(-130)
+        elif n_def == 3:
+            return np.int32(0)
+        return np.int32(140)
+
+
+@njit
+def score_ab_moves(
+    board, turn, king_pos, moves, cnt, tt_move, killer1, killer2,
+    history_tbl, open_cnt, scores_out
+):
+    kr = king_pos // 9
+    kc = king_pos % 9
+    for i in range(cnt):
+        m = moves[i]
+        if m == tt_move:
+            scores_out[i] = 10000000
+            continue
+        src = m >> 7
+        dst = m & 127
+        er = dst // 9
+        ec = dst % 9
+        sc = 0
+
+        if turn == 1 and src == king_pos and EDGE_MASK[dst] == 1:
+            scores_out[i] = 5000000
+            continue
+
+        if is_capture_candidate(board, m, turn):
+            sc += 1000000
+            if turn == 0 and abs(er - kr) + abs(ec - kc) == 1:
+                sc += 250000
+
+        if m == killer1:
+            sc += 500000
+        elif m == killer2:
+            sc += 450000
+
+        if turn == 0:
+            if open_cnt > 0 and (er == kr or ec == kc):
+                sc += 350000
+            dk = abs(er - kr) + abs(ec - kc)
+            if dk == 1:
+                sc += 4500
+            elif dk == 2:
+                sc += 1100
+            sc += int(BLOCKADE_BONUS[dst]) * 200
+        else:
+            if src == king_pos:
+                sc += 12000 + (int(EDGE_DIST[src]) - int(EDGE_DIST[dst])) * 3000
+            elif (src // 9 == kr or src % 9 == kc) and not (er == kr or ec == kc):
+                sc += 6500
+
+        sc += int(history_tbl[turn, src, dst])
+        scores_out[i] = sc
+
+
+@njit
+def pick_next_move(moves, scores, start_idx, cnt):
+    best_i = start_idx
+    best_s = scores[start_idx]
+    for j in range(start_idx + 1, cnt):
+        s = scores[j]
+        if s > best_s:
+            best_s = s
+            best_i = j
+    if best_i != start_idx:
+        tm = moves[start_idx]
+        ts = scores[start_idx]
+        moves[start_idx] = moves[best_i]
+        scores[start_idx] = scores[best_i]
+        moves[best_i] = tm
+        scores[best_i] = ts
+    return moves[start_idx]
+
+
+@njit
+def qsearch_apex(
+    board, turn, king_pos, n_att, n_def, h0, h1,
+    alpha, beta, ply, qleft, root_role,
+    hist_hashes, hist_len, path_hashes, zobrist,
+    moves_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+    deadline, ctrl
+):
     """
-    Fast selective 2-ply Alpha-Beta tactical search returning value for ATTACKER in [0, 1].
-    Checks immediate wins exhaustively + explores top tactical candidates with AB cutoffs.
+    Zero-Allocation Symmetric Dual-Trigger Quiescence Search:
+      - Attacker danger: King has open escape corridor -> search all blocks/king-captures.
+      - Defender danger: King is in immediate 1-ply check -> search King escapes, blocks, & captures.
+      - Quiet horizon: stand-pat + exact capture quiescence up to 4 plies.
     """
-    # Ply 0 immediate win check
-    if has_immediate_win(board, turn, king_pos, n_att, n_def) >= 0:
-        return 1.0 if turn == 0 else 0.0
+    ctrl[0] += 1
+    if (ctrl[0] & 4095) == 0:
+        if is_time_up(deadline):
+            ctrl[1] = 1
+            return np.int32(0)
 
-    moves1 = np.empty(256, dtype=np.int32)
-    scores1 = np.empty(256, dtype=np.float64)
-    cnt1 = generate_moves(board, turn, moves1)
-    if cnt1 == 0:
-        return 0.5
+    if king_pos < 0:
+        return np.int32(MATE_SCORE - ply) if turn == 0 else np.int32(-MATE_SCORE + ply)
+    if EDGE_MASK[king_pos] == 1 or n_att < 2:
+        return np.int32(-MATE_SCORE + ply) if turn == 0 else np.int32(MATE_SCORE - ply)
 
-    score_moves_heuristic(board, turn, king_pos, n_att, n_def, moves1, cnt1, scores1)
-    sort_moves_desc(moves1, scores1, cnt1)
+    h_cur = h0 if turn == 0 else h1
+    if hash_in_array(h_cur, hist_hashes, hist_len):
+        return compute_draw_score(turn, n_att, n_def)
+    for pi in range(ply):
+        if path_hashes[pi] == h_cur:
+            return compute_draw_score(turn, n_att, n_def)
 
-    limit1 = w1 if cnt1 > w1 else cnt1
-    cap_sq1 = np.empty(4, dtype=np.int8)
-    cap_pc1 = np.empty(4, dtype=np.int8)
-    moves2 = np.empty(256, dtype=np.int32)
-    scores2 = np.empty(256, dtype=np.float64)
-    cap_sq2 = np.empty(4, dtype=np.int8)
-    cap_pc2 = np.empty(4, dtype=np.int8)
+    open_cnt, _ = find_king_open_rays(board, king_pos)
+    if turn == 1 and open_cnt >= 1:
+        return np.int32(MATE_SCORE - (ply + 1))
 
-    alpha = 0.0
-    beta = 1.0
+    ev_att = eval_apex_attacker(board, turn, king_pos, n_att, n_def, root_role)
+    stand_pat = ev_att if turn == 0 else np.int32(-ev_att)
+
+    if qleft <= 0 or ply >= 60 or abs(stand_pat) >= FORCED_THRESH:
+        return stand_pat
+
+    att_danger = (turn == 0 and open_cnt == 1)
+    # Symmetric Defender danger: Attacker has an immediate 1-ply King capture threat!
+    def_danger = False
+    if turn == 1 and qleft >= 2:
+        if has_immediate_win(board, 0, king_pos, n_att, n_def) >= 0:
+            def_danger = True
+
+    in_danger = att_danger or def_danger
+
+    if not in_danger:
+        if stand_pat >= beta:
+            return beta
+        if stand_pat > alpha:
+            alpha = stand_pat
+
+    moves = moves_buf[ply]
+    cnt = generate_moves(board, turn, moves)
+    if cnt == 0:
+        return compute_draw_score(turn, n_att, n_def)
+
+    tac_moves = tac_moves_buf[ply]
+    tac_scores = tac_scores_buf[ply]
+    tcnt = 0
+    kr = king_pos // 9
+    kc = king_pos % 9
+
+    for i in range(cnt):
+        m = moves[i]
+        src = m >> 7
+        dst = m & 127
+        er = dst // 9
+        ec = dst % 9
+        if att_danger:
+            is_cap = is_capture_candidate(board, m, turn)
+            if er == kr or ec == kc or is_cap:
+                tac_moves[tcnt] = m
+                tac_scores[tcnt] = 200000 if is_cap else 100000
+                tcnt += 1
+        elif def_danger:
+            is_cap = is_capture_candidate(board, m, turn)
+            dk = abs(er - kr) + abs(ec - kc)
+            if src == king_pos or is_cap or dk <= 2:
+                tac_moves[tcnt] = m
+                tac_scores[tcnt] = 300000 if src == king_pos else (200000 if is_cap else 100000)
+                tcnt += 1
+        else:
+            if turn == 1 and src == king_pos and EDGE_MASK[dst] == 1:
+                return np.int32(MATE_SCORE - (ply + 1))
+            if is_capture_candidate(board, m, turn):
+                tac_moves[tcnt] = m
+                tac_scores[tcnt] = 100000 - (abs(er - kr) + abs(ec - kc)) * 100
+                tcnt += 1
+
+    if tcnt == 0:
+        return stand_pat if not in_danger else np.int32(-MATE_SCORE + ply + 2)
+
+    path_hashes[ply] = h_cur
+    cap_sq = cap_sq_buf[ply]
+    cap_pc = cap_pc_buf[ply]
+    best = stand_pat if not in_danger else np.int32(-INF_SCORE)
     opp = np.int8(1 - turn)
 
-    if turn == 0:
-        # Attacker maximizes
-        best_val = 0.0
-        for i in range(limit1):
-            m1 = moves1[i]
-            nk1, na1, nd1, nc1, mp1 = apply_move_inplace(board, m1, king_pos, n_att, n_def, cap_sq1, cap_pc1)
-            if nk1 < 0:
-                undo_move_inplace(board, m1, mp1, cap_sq1, cap_pc1, nc1)
-                return 1.0
-            if EDGE_MASK[nk1] == 1 or na1 < 2:
-                val = 0.0
-            elif has_immediate_win(board, opp, nk1, na1, nd1) >= 0:
-                val = 0.0
-            else:
-                # Opponent (Defender) minimizes over top replies
-                cnt2 = generate_moves(board, opp, moves2)
-                if cnt2 == 0:
-                    val = 0.5
-                else:
-                    score_moves_heuristic(board, opp, nk1, na1, nd1, moves2, cnt2, scores2)
-                    sort_moves_desc(moves2, scores2, cnt2)
-                    limit2 = w2 if cnt2 > w2 else cnt2
-                    val = 1.0
-                    for j in range(limit2):
-                        m2 = moves2[j]
-                        nk2, na2, nd2, nc2, mp2 = apply_move_inplace(board, m2, nk1, na1, nd1, cap_sq2, cap_pc2)
-                        if nk2 >= 0 and (EDGE_MASK[nk2] == 1 or na2 < 2):
-                            v2 = 0.0
-                        elif has_immediate_win(board, 0, nk2, na2, nd2) >= 0:
-                            v2 = 0.99
-                        elif detect_fork and nk2 >= 0 and count_king_open_edges(board, nk2) >= 2:
-                            v2 = 0.03
-                        else:
-                            v2 = evaluate_board(board, 0, nk2, na2, nd2, eval_tier)
-                        undo_move_inplace(board, m2, mp2, cap_sq2, cap_pc2, nc2)
-                        if v2 < val:
-                            val = v2
-                            if val <= alpha:
-                                break
-            undo_move_inplace(board, m1, mp1, cap_sq1, cap_pc1, nc1)
-            if val > best_val:
-                best_val = val
-            if best_val > alpha:
-                alpha = best_val
-            if alpha >= beta:
-                break
-        return best_val
-    else:
-        # Defender minimizes attacker value
-        best_val = 1.0
-        for i in range(limit1):
-            m1 = moves1[i]
-            nk1, na1, nd1, nc1, mp1 = apply_move_inplace(board, m1, king_pos, n_att, n_def, cap_sq1, cap_pc1)
-            if nk1 >= 0 and (EDGE_MASK[nk1] == 1 or na1 < 2):
-                undo_move_inplace(board, m1, mp1, cap_sq1, cap_pc1, nc1)
-                return 0.0
-            if nk1 < 0:
-                val = 1.0
-            elif has_immediate_win(board, opp, nk1, na1, nd1) >= 0:
-                val = 1.0
-            elif detect_fork and nk1 >= 0 and count_king_open_edges(board, nk1) >= 2:
-                val = 0.02
-            else:
-                # Opponent (Attacker) maximizes over top replies
-                cnt2 = generate_moves(board, opp, moves2)
-                if cnt2 == 0:
-                    val = 0.5
-                else:
-                    score_moves_heuristic(board, opp, nk1, na1, nd1, moves2, cnt2, scores2)
-                    sort_moves_desc(moves2, scores2, cnt2)
-                    limit2 = w2 if cnt2 > w2 else cnt2
-                    val = 0.0
-                    for j in range(limit2):
-                        m2 = moves2[j]
-                        nk2, na2, nd2, nc2, mp2 = apply_move_inplace(board, m2, nk1, na1, nd1, cap_sq2, cap_pc2)
-                        if nk2 < 0:
-                            v2 = 1.0
-                        elif has_immediate_win(board, 1, nk2, na2, nd2) >= 0:
-                            v2 = 0.01
-                        else:
-                            v2 = evaluate_board(board, 1, nk2, na2, nd2, eval_tier)
-                        undo_move_inplace(board, m2, mp2, cap_sq2, cap_pc2, nc2)
-                        if v2 > val:
-                            val = v2
-                            if val >= beta:
-                                break
-            undo_move_inplace(board, m1, mp1, cap_sq1, cap_pc1, nc1)
-            if val < best_val:
-                best_val = val
-            if best_val < beta:
-                beta = best_val
-            if alpha >= beta:
-                break
-        return best_val
+    for i in range(tcnt):
+        m = pick_next_move(tac_moves, tac_scores, i, tcnt)
+        nk, na, nd, n_caps, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
+
+        if (not in_danger) and n_caps == 0 and nk >= 0 and EDGE_MASK[nk] == 0:
+            undo_move_inplace(board, m, mp, cap_sq, cap_pc, n_caps)
+            continue
+
+        nh0, nh1 = update_dual_hash_after_move(h0, h1, m, mp, cap_sq, cap_pc, n_caps, zobrist)
+        val = -qsearch_apex(
+            board, opp, nk, na, nd, nh0, nh1,
+            np.int32(-beta), np.int32(-alpha), ply + 1, qleft - 1, root_role,
+            hist_hashes, hist_len, path_hashes, zobrist,
+            moves_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+            deadline, ctrl
+        )
+        undo_move_inplace(board, m, mp, cap_sq, cap_pc, n_caps)
+
+        if ctrl[1] != 0:
+            return np.int32(0)
+
+        if val > best:
+            best = val
+        if best > alpha:
+            alpha = best
+        if alpha >= beta:
+            return beta
+
+    return best
 
 
 @njit
-def root_tactical_filter(board, turn, king_pos, n_att, n_def, hist, hist_len, zobrist,
-                         check_2ply_win, guard_2ply_fork, avoid_root_rep, moves_out, scores_out):
-    """
-    Generate root legal moves, detect immediate 1-ply win, filter out moves that allow
-    an immediate opponent 1-ply win (and optionally 2-ply double-escape fork for Attacker
-    or unnecessary immediate repetition draws).
-    Returns (forced_move_or_minus1, n_safe_moves).
-    """
+def ab_search(
+    board, turn, king_pos, n_att, n_def, h0, h1,
+    depth, alpha, beta, ply, root_role,
+    hist_hashes, hist_len, path_hashes, zobrist,
+    tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+    killers, history_tbl,
+    moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+    deadline, ctrl
+):
+    ctrl[0] += 1
+    if (ctrl[0] & 4095) == 0:
+        if is_time_up(deadline):
+            ctrl[1] = 1
+            return np.int32(0), np.int32(-1)
+
+    if king_pos < 0:
+        return (np.int32(MATE_SCORE - ply) if turn == 0 else np.int32(-MATE_SCORE + ply)), np.int32(-1)
+    if EDGE_MASK[king_pos] == 1 or n_att < 2:
+        return (np.int32(-MATE_SCORE + ply) if turn == 0 else np.int32(MATE_SCORE - ply)), np.int32(-1)
+
+    h_cur = h0 if turn == 0 else h1
+
+    if ply > 0:
+        if hash_in_array(h_cur, hist_hashes, hist_len):
+            return compute_draw_score(turn, n_att, n_def), np.int32(-1)
+        for pi in range(ply):
+            if path_hashes[pi] == h_cur:
+                return compute_draw_score(turn, n_att, n_def), np.int32(-1)
+
+    if ply > 0:
+        win_m = has_immediate_win(board, turn, king_pos, n_att, n_def)
+        if win_m >= 0:
+            return np.int32(MATE_SCORE - (ply + 1)), np.int32(win_m)
+
+    if depth <= 0 or ply >= 58:
+        qval = qsearch_apex(
+            board, turn, king_pos, n_att, n_def, h0, h1,
+            alpha, beta, ply, 4, root_role,
+            hist_hashes, hist_len, path_hashes, zobrist,
+            moves_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+            deadline, ctrl
+        )
+        return qval, np.int32(-1)
+
+    orig_alpha = alpha
+    tt_idx = np.int64(h_cur & TT_MASK)
+    best_hint = np.int32(-1)
+    if tt_key[tt_idx] == h_cur and tt_game[tt_idx] == cur_game:
+        best_hint = tt_move[tt_idx]
+        if ply > 0 and tt_gen[tt_idx] == cur_gen and tt_depth[tt_idx] >= depth:
+            tval = tt_val[tt_idx]
+            if tval > MATE_THRESH:
+                tval = np.int32(tval - ply)
+            elif tval < -MATE_THRESH:
+                tval = np.int32(tval + ply)
+            flag = tt_flag[tt_idx]
+            if flag == TT_EXACT:
+                return tval, best_hint
+            elif flag == TT_LOWER:
+                if tval > alpha:
+                    alpha = tval
+            elif flag == TT_UPPER:
+                if tval < beta:
+                    beta = tval
+            if alpha >= beta:
+                return tval, best_hint
+
+    moves = moves_buf[ply]
+    cnt = generate_moves(board, turn, moves)
+    if cnt == 0:
+        return compute_draw_score(turn, n_att, n_def), np.int32(-1)
+
+    open_cnt, _ = find_king_open_rays(board, king_pos)
+    in_danger = (turn == 0 and open_cnt >= 1)
+
+    scores = scores_buf[ply]
+    k1 = killers[ply, 0] if ply < MAX_PLY else np.int32(-1)
+    k2 = killers[ply, 1] if ply < MAX_PLY else np.int32(-1)
+    score_ab_moves(board, turn, king_pos, moves, cnt, best_hint, k1, k2, history_tbl, open_cnt, scores)
+
+    path_hashes[ply] = h_cur
+    cap_sq = cap_sq_buf[ply]
+    cap_pc = cap_pc_buf[ply]
+    opp = np.int8(1 - turn)
+
+    best_val = np.int32(-INF_SCORE)
+    best_move = moves[0]
+    saw_draw_exact = False
+    draw_ref = compute_draw_score(turn, n_att, n_def)
+    opp_draw_ref = np.int32(-compute_draw_score(opp, n_att, n_def))
+
+    for i in range(cnt):
+        m = pick_next_move(moves, scores, i, cnt)
+        src = m >> 7
+        is_king_m = (src == king_pos)
+
+        nk, na, nd, n_caps, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
+        nh0, nh1 = update_dual_hash_after_move(h0, h1, m, mp, cap_sq, cap_pc, n_caps, zobrist)
+
+        ext = 0
+        if ply < 18 and n_caps >= 2:
+            ext = 1
+        new_depth = depth - 1 + ext
+
+        if i == 0:
+            val, _ = ab_search(
+                board, opp, nk, na, nd, nh0, nh1,
+                new_depth, np.int32(-beta), np.int32(-alpha), ply + 1, root_role,
+                hist_hashes, hist_len, path_hashes, zobrist,
+                tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                killers, history_tbl,
+                moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                deadline, ctrl
+            )
+            val = np.int32(-val)
+        else:
+            red = 0
+            if (
+                depth >= 3
+                and i >= 6
+                and n_caps == 0
+                and (not is_king_m)
+                and (not in_danger)
+                and m != k1
+                and m != k2
+            ):
+                red = 1
+                if i >= 18 and depth >= 5:
+                    red = 2
+            search_d = new_depth - red
+            if search_d < 0:
+                search_d = 0
+
+            val, _ = ab_search(
+                board, opp, nk, na, nd, nh0, nh1,
+                search_d, np.int32(-alpha - 1), np.int32(-alpha), ply + 1, root_role,
+                hist_hashes, hist_len, path_hashes, zobrist,
+                tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                killers, history_tbl,
+                moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                deadline, ctrl
+            )
+            val = np.int32(-val)
+
+            if ctrl[1] == 0 and red > 0 and val > alpha:
+                val, _ = ab_search(
+                    board, opp, nk, na, nd, nh0, nh1,
+                    new_depth, np.int32(-alpha - 1), np.int32(-alpha), ply + 1, root_role,
+                    hist_hashes, hist_len, path_hashes, zobrist,
+                    tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                    killers, history_tbl,
+                    moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                    deadline, ctrl
+                )
+                val = np.int32(-val)
+
+            if ctrl[1] == 0 and val > alpha and val < beta:
+                val, _ = ab_search(
+                    board, opp, nk, na, nd, nh0, nh1,
+                    new_depth, np.int32(-beta), np.int32(-alpha), ply + 1, root_role,
+                    hist_hashes, hist_len, path_hashes, zobrist,
+                    tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                    killers, history_tbl,
+                    moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                    deadline, ctrl
+                )
+                val = np.int32(-val)
+
+        undo_move_inplace(board, m, mp, cap_sq, cap_pc, n_caps)
+
+        if ctrl[1] != 0:
+            return np.int32(0), best_move
+
+        if val == draw_ref or val == opp_draw_ref:
+            saw_draw_exact = True
+
+        if val > best_val:
+            best_val = val
+            best_move = m
+        if best_val > alpha:
+            alpha = best_val
+        if alpha >= beta:
+            if n_caps == 0 and ply < MAX_PLY:
+                if killers[ply, 0] != m:
+                    killers[ply, 1] = killers[ply, 0]
+                    killers[ply, 0] = m
+                dst = m & 127
+                bonus = depth * depth * 16
+                nv = int(history_tbl[turn, src, dst]) + bonus
+                if nv > 200000:
+                    nv = 200000
+                history_tbl[turn, src, dst] = np.int32(nv)
+            break
+
+    if ctrl[1] == 0 and (not (saw_draw_exact and (best_val == draw_ref or best_val == opp_draw_ref))):
+        if tt_game[tt_idx] != cur_game or tt_gen[tt_idx] != cur_gen or tt_depth[tt_idx] <= depth:
+            store_val = best_val
+            if store_val > MATE_THRESH:
+                store_val = np.int32(store_val + ply)
+            elif store_val < -MATE_THRESH:
+                store_val = np.int32(store_val - ply)
+            flag = TT_EXACT
+            if best_val <= orig_alpha:
+                flag = TT_UPPER
+            elif best_val >= beta:
+                flag = TT_LOWER
+            tt_key[tt_idx] = h_cur
+            tt_val[tt_idx] = store_val
+            tt_move[tt_idx] = best_move
+            tt_depth[tt_idx] = np.int8(depth)
+            tt_flag[tt_idx] = flag
+            tt_gen[tt_idx] = cur_gen
+            tt_game[tt_idx] = cur_game
+
+    return best_val, best_move
+
+
+@njit
+def ab_search_root_candidates(
+    board, turn, king_pos, n_att, n_def,
+    cand_moves, n_cands, depth, alpha, beta,
+    hist_hashes, hist_len, path_hashes, zobrist,
+    tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+    killers, history_tbl,
+    moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+    deadline, ctrl, root_scores_out
+):
+    h0, h1 = compute_dual_hash(board, zobrist)
+    h_cur = h0 if turn == 0 else h1
+    path_hashes[0] = h_cur
+    cap_sq = cap_sq_buf[0]
+    cap_pc = cap_pc_buf[0]
+    opp = np.int8(1 - turn)
+    root_role = turn
+
+    best_val = np.int32(-INF_SCORE)
+    best_move = cand_moves[0]
+
+    for i in range(n_cands):
+        m = cand_moves[i]
+        nk, na, nd, n_caps, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
+        nh0, nh1 = update_dual_hash_after_move(h0, h1, m, mp, cap_sq, cap_pc, n_caps, zobrist)
+
+        if i == 0:
+            val, _ = ab_search(
+                board, opp, nk, na, nd, nh0, nh1,
+                depth - 1, np.int32(-beta), np.int32(-alpha), 1, root_role,
+                hist_hashes, hist_len, path_hashes, zobrist,
+                tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                killers, history_tbl,
+                moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                deadline, ctrl
+            )
+            val = np.int32(-val)
+        else:
+            val, _ = ab_search(
+                board, opp, nk, na, nd, nh0, nh1,
+                depth - 1, np.int32(-alpha - 1), np.int32(-alpha), 1, root_role,
+                hist_hashes, hist_len, path_hashes, zobrist,
+                tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                killers, history_tbl,
+                moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                deadline, ctrl
+            )
+            val = np.int32(-val)
+            if ctrl[1] == 0 and val > alpha and val < beta:
+                val, _ = ab_search(
+                    board, opp, nk, na, nd, nh0, nh1,
+                    depth - 1, np.int32(-beta), np.int32(-alpha), 1, root_role,
+                    hist_hashes, hist_len, path_hashes, zobrist,
+                    tt_key, tt_val, tt_move, tt_depth, tt_flag, tt_gen, tt_game, cur_gen, cur_game,
+                    killers, history_tbl,
+                    moves_buf, scores_buf, tac_moves_buf, tac_scores_buf, cap_sq_buf, cap_pc_buf,
+                    deadline, ctrl
+                )
+                val = np.int32(-val)
+
+        undo_move_inplace(board, m, mp, cap_sq, cap_pc, n_caps)
+
+        if ctrl[1] != 0:
+            return best_val, best_move, False
+
+        root_scores_out[i] = val
+        if val > best_val:
+            best_val = val
+            best_move = m
+        if best_val > alpha:
+            alpha = best_val
+        if alpha >= beta:
+            break
+
+    return best_val, best_move, True
+
+
+@njit
+def root_tactical_filter(
+    board, turn, king_pos, n_att, n_def, hist, hist_len, zobrist,
+    avoid_root_rep, dedup_opening, moves_out, scores_out
+):
     raw_moves = np.empty(256, dtype=np.int32)
     cnt = generate_moves(board, turn, raw_moves)
     if cnt == 0:
         return -1, 0
 
+    if dedup_opening and cnt > 1:
+        uniq = np.empty(256, dtype=np.int32)
+        ucnt = 0
+        for i in range(cnt):
+            m = raw_moves[i]
+            src = m >> 7
+            dst = m & 127
+            canon = (int(D4_SQ[0, src]) << 7) | int(D4_SQ[0, dst])
+            for k in range(1, 8):
+                cm = (int(D4_SQ[k, src]) << 7) | int(D4_SQ[k, dst])
+                if cm < canon:
+                    canon = cm
+            seen = False
+            for j in range(ucnt):
+                if uniq[j] == canon:
+                    seen = True
+                    break
+            if not seen:
+                uniq[ucnt] = canon
+                raw_moves[ucnt] = m
+                ucnt += 1
+        cnt = ucnt
+
     cap_sq = np.empty(4, dtype=np.int8)
     cap_pc = np.empty(4, dtype=np.int8)
     opp = np.int8(1 - turn)
 
-    # 1. Check for immediate 1-ply win
+    # 1. Immediate 1-ply win
     for i in range(cnt):
         m = raw_moves[i]
         nk, na, nd, nc, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
-        won = False
-        if turn == 0:
-            if nk < 0:
-                won = True
-        else:
-            if nk >= 0 and (EDGE_MASK[nk] == 1 or na < 2):
-                won = True
+        won = (nk < 0) if turn == 0 else (nk >= 0 and (EDGE_MASK[nk] == 1 or na < 2))
         undo_move_inplace(board, m, mp, cap_sq, cap_pc, nc)
         if won:
             return m, 1
 
-    # 2. Filter moves that blunder immediate opponent 1-ply win (and optionally track non-fork / non-rep subsets)
     safe_moves = np.empty(256, dtype=np.int32)
     safe_cnt = 0
     super_safe_moves = np.empty(256, dtype=np.int32)
@@ -1200,20 +1571,16 @@ def root_tactical_filter(board, turn, king_pos, n_att, n_def, hist, hist_len, zo
         m = raw_moves[i]
         nk, na, nd, nc, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
         opp_win = has_immediate_win(board, opp, nk, na, nd)
+        is_rep = hash_in_array(compute_hash(board, opp, zobrist), hist, hist_len)
 
-        h_after = compute_hash(board, opp, zobrist)
-        is_rep = hash_in_array(h_after, hist, hist_len)
-
-        # Optional 2-ply forced win check for Defender (king gets >=2 open edges with no attacker capture)
         forced_2ply = False
-        if check_2ply_win and opp_win < 0 and (not is_rep) and turn == 1 and nk >= 0:
-            if count_king_open_edges(board, nk) >= 2:
+        if opp_win < 0 and (not is_rep) and turn == 1 and nk >= 0:
+            if is_unblockable_defender_threat(board, nk, na, nd):
                 forced_2ply = True
 
-        # Optional 2-ply fork guard for Attacker
-        allows_fork = False
-        if guard_2ply_fork and opp_win < 0 and turn == 0 and nk >= 0:
-            allows_fork = has_defender_double_escape_threat(board, nk, na, nd)
+        allows_escape = False
+        if opp_win < 0 and turn == 0 and nk >= 0:
+            allows_escape = has_defender_forced_escape(board, nk, na, nd)
 
         undo_move_inplace(board, m, mp, cap_sq, cap_pc, nc)
 
@@ -1222,7 +1589,7 @@ def root_tactical_filter(board, turn, king_pos, n_att, n_def, hist, hist_len, zo
         if opp_win < 0:
             safe_moves[safe_cnt] = m
             safe_cnt += 1
-            if (not allows_fork) and (not (avoid_root_rep and is_rep)):
+            if (not allows_escape) and (not (avoid_root_rep and is_rep)):
                 super_safe_moves[super_safe_cnt] = m
                 super_safe_cnt += 1
 
@@ -1231,7 +1598,6 @@ def root_tactical_filter(board, turn, king_pos, n_att, n_def, hist, hist_len, zo
             moves_out[i] = super_safe_moves[i]
         final_cnt = super_safe_cnt
     elif safe_cnt > 0:
-        # If all non-blunder moves allow fork/rep, still try avoiding immediate repetition if possible
         if avoid_root_rep:
             nr_cnt = 0
             for i in range(safe_cnt):
@@ -1257,447 +1623,86 @@ def root_tactical_filter(board, turn, king_pos, n_att, n_def, hist, hist_len, zo
             moves_out[i] = raw_moves[i]
         final_cnt = cnt
 
-    score_moves_heuristic(board, turn, king_pos, n_att, n_def, moves_out, final_cnt, scores_out)
-    sort_moves_desc(moves_out, scores_out, final_cnt)
+    # Order root candidates by 1-ply eval so depth-1 & emergency fallback are immediately strong
+    for i in range(final_cnt):
+        m = moves_out[i]
+        nk, na, nd, nc, mp = apply_move_inplace(board, m, king_pos, n_att, n_def, cap_sq, cap_pc)
+        ev = eval_apex_attacker(board, opp, nk, na, nd, turn)
+        undo_move_inplace(board, m, mp, cap_sq, cap_pc, nc)
+        scores_out[i] = int(ev) if turn == 0 else int(-ev)
+
+    # Insertion sort descending
+    for i in range(1, final_cnt):
+        km = moves_out[i]
+        ks = scores_out[i]
+        j = i - 1
+        while j >= 0 and scores_out[j] < ks:
+            moves_out[j + 1] = moves_out[j]
+            scores_out[j + 1] = scores_out[j]
+            j -= 1
+        moves_out[j + 1] = km
+        scores_out[j + 1] = ks
+
     return -1, final_cnt
 
 
-@njit
-def expand_node(
-    node_idx, board, turn, king_pos, n_att, n_def,
-    parent_arr, move_arr, first_child_arr, num_children_arr,
-    visits_arr, value_arr, prior_arr, solved_arr,
-    rave_visits_arr, rave_value_arr,
-    pool_next, max_nodes,
-    use_prior, prior_temp, use_pw
-):
-    """Expand a leaf node in the flat-array MCTS tree. Returns updated pool_next."""
-    moves = np.empty(256, dtype=np.int32)
-    cnt = generate_moves(board, turn, moves)
-    if cnt == 0:
-        first_child_arr[node_idx] = -1
-        num_children_arr[node_idx] = 0
-        return pool_next
-
-    if pool_next + cnt > max_nodes:
-        return pool_next
-
-    scores = np.empty(256, dtype=np.float64)
-    priors = np.empty(256, dtype=np.float64)
-    if use_prior or use_pw:
-        score_moves_heuristic(board, turn, king_pos, n_att, n_def, moves, cnt, scores)
-        if use_pw:
-            sort_moves_desc(moves, scores, cnt)
-        if use_prior:
-            scores_to_priors(scores, cnt, prior_temp, priors)
-        else:
-            inv = 1.0 / cnt
-            for i in range(cnt):
-                priors[i] = inv
-    else:
-        inv = 1.0 / cnt
-        for i in range(cnt):
-            priors[i] = inv
-
-    fc = pool_next
-    first_child_arr[node_idx] = fc
-    num_children_arr[node_idx] = cnt
-
-    for i in range(cnt):
-        cidx = fc + i
-        parent_arr[cidx] = node_idx
-        move_arr[cidx] = moves[i]
-        first_child_arr[cidx] = -1
-        num_children_arr[cidx] = -1  # -1 means unexpanded
-        visits_arr[cidx] = 0
-        value_arr[cidx] = 0.0
-        prior_arr[cidx] = priors[i]
-        solved_arr[cidx] = 0
-        rave_visits_arr[cidx] = 0
-        rave_value_arr[cidx] = 0.0
-
-    return pool_next + cnt
-
-
-@njit
-def run_mcts_batch(
-    n_iters,
-    root_idx,
-    root_board, root_turn, root_kp, root_na, root_nd,
-    hist_hashes, hist_len, zobrist,
-    parent_arr, move_arr, first_child_arr, num_children_arr,
-    visits_arr, value_arr, prior_arr, solved_arr,
-    rave_visits_arr, rave_value_arr,
-    pool_next, max_nodes,
-    sel_mode, c_explore,
-    use_prior, prior_temp,
-    use_pw, pw_k, pw_alpha, pw_base,
-    use_rave, rave_k,
-    use_solver, use_history,
-    leaf_mode, eval_tier, rollout_depth,
-    mm_w1, mm_w2, draw_val_root,
-    rng_box
-):
-    """Run n_iters MCTS simulations in-place on flat arrays. Returns pool_next."""
-    rng_state = rng_box[0]
-    cap_sq = np.empty(4, dtype=np.int8)
-    cap_pc = np.empty(4, dtype=np.int8)
-    path_nodes = np.empty(256, dtype=np.int32)
-    path_turns = np.empty(256, dtype=np.int8)
-    path_hashes = np.empty(256, dtype=np.uint64)
-    path_moves = np.empty(256, dtype=np.int32)
-
-    root_hash = compute_hash(root_board, root_turn, zobrist) if use_history else np.uint64(0)
-
-    for _ in range(n_iters):
-        # Stop early if root is already proven won or lost under solver
-        if use_solver and solved_arr[root_idx] != 0:
-            break
-
-        b = root_board.copy()
-        t = root_turn
-        kp = root_kp
-        na = root_na
-        nd = root_nd
-
-        node = root_idx
-        depth = 0
-        path_nodes[0] = node
-        path_turns[0] = t
-        path_hashes[0] = root_hash
-
-        terminal_res = RES_ONGOING
-
-        # 1. SELECTION
-        while True:
-            n_ch = num_children_arr[node]
-            if n_ch <= 0:
-                break
-            fc = first_child_arr[node]
-            n_parent = visits_arr[node]
-
-            # Progressive widening cap
-            if use_pw:
-                allowed = pw_base + int(pw_k * (float(n_parent + 1) ** pw_alpha))
-                if allowed > n_ch:
-                    allowed = n_ch
-                if allowed < 1:
-                    allowed = 1
-            else:
-                allowed = n_ch
-
-            best_child = -1
-            best_score = -1e18
-
-            # Solver shortcut: pick proven win child immediately
-            if use_solver:
-                for i in range(allowed):
-                    cidx = fc + i
-                    if solved_arr[cidx] == 1:
-                        best_child = cidx
-                        break
-
-            if best_child == -1:
-                log_p = math.log(float(n_parent) + 1.0)
-                sqrt_p = math.sqrt(float(n_parent) + 1.0)
-                rave_beta = 0.0
-                if use_rave:
-                    rave_beta = math.sqrt(rave_k / (3.0 * float(n_parent) + rave_k))
-
-                for i in range(allowed):
-                    cidx = fc + i
-                    if use_solver and solved_arr[cidx] == -1:
-                        continue
-                    vc = visits_arr[cidx]
-                    if sel_mode == SEL_UCT:
-                        if vc == 0:
-                            # Slight random/prior tiebreak so unvisited children aren't strictly positional
-                            rng_state = xorshift64(rng_state)
-                            sc = 1e9 + float(rng_state & np.uint64(1023)) * 1e-4 + prior_arr[cidx]
-                        else:
-                            q = value_arr[cidx] / float(vc)
-                            if use_rave and rave_visits_arr[cidx] > 0:
-                                q_rave = rave_value_arr[cidx] / float(rave_visits_arr[cidx])
-                                q = (1.0 - rave_beta) * q + rave_beta * q_rave
-                            sc = q + c_explore * math.sqrt(log_p / float(vc))
-                    else:
-                        # PUCT
-                        q = (value_arr[cidx] / float(vc)) if vc > 0 else 0.5
-                        if use_rave and rave_visits_arr[cidx] > 0:
-                            q_rave = rave_value_arr[cidx] / float(rave_visits_arr[cidx])
-                            q = (1.0 - rave_beta) * q + rave_beta * q_rave
-                        sc = q + c_explore * prior_arr[cidx] * (sqrt_p / (1.0 + float(vc)))
-
-                    if sc > best_score:
-                        best_score = sc
-                        best_child = cidx
-
-                if best_child == -1:
-                    # If PW hid remaining unsolved children, open the first unsolved child beyond `allowed`
-                    if use_pw and use_solver and allowed < n_ch:
-                        for i in range(allowed, n_ch):
-                            cidx = fc + i
-                            if solved_arr[cidx] != -1:
-                                best_child = cidx
-                                break
-                    if best_child == -1:
-                        # All children are proven losses; pick first
-                        best_child = fc
-
-            m = move_arr[best_child]
-            kp, na, nd, _, _ = apply_move_inplace(b, m, kp, na, nd, cap_sq, cap_pc)
-            t = np.int8(1 - t)
-            node = best_child
-            if depth < 254:
-                path_moves[depth] = m
-                depth += 1
-                path_nodes[depth] = node
-                path_turns[depth] = t
-
-            # Check terminal
-            terminal_res = check_terminal_fast(b, t, kp, na)
-            if terminal_res == RES_ONGOING and use_history:
-                h_cur = compute_hash(b, t, zobrist)
-                path_hashes[depth] = h_cur
-                if hash_in_array(h_cur, hist_hashes, hist_len):
-                    terminal_res = RES_DRAW
-                else:
-                    # Also check repetition within current search path
-                    for pi in range(depth):
-                        if path_hashes[pi] == h_cur:
-                            terminal_res = RES_DRAW
-                            break
-
-            if terminal_res != RES_ONGOING:
-                break
-            if depth >= 250:
-                break
-
-        # 2. EXPANSION & EVALUATION
-        proven_leaf = 0  # +1 if parent (who just moved to `node`) won, -1 if lost, 0 otherwise
-        if terminal_res != RES_ONGOING:
-            if terminal_res == RES_ATT_WIN:
-                val_att = 1.0
-                # Parent's turn was (1 - t)
-                proven_leaf = 1 if (1 - t) == 0 else -1
-            elif terminal_res == RES_DEF_WIN:
-                val_att = 0.0
-                proven_leaf = 1 if (1 - t) == 1 else -1
-            else:
-                # Contempt-adjusted draw value from Attacker's perspective
-                val_att = draw_val_root if root_turn == 0 else (1.0 - draw_val_root)
-        else:
-            # Expand leaf if unexpanded, visited enough times, and pool has space
-            expand_min_v = 1 if (leaf_mode == LEAF_MINIMAX_2PLY or leaf_mode == LEAF_STATIC_PLUS) else 2
-            if num_children_arr[node] == -1 and (visits_arr[node] >= expand_min_v or node == root_idx):
-                pool_next = expand_node(
-                    node, b, t, kp, na, nd,
-                    parent_arr, move_arr, first_child_arr, num_children_arr,
-                    visits_arr, value_arr, prior_arr, solved_arr,
-                    rave_visits_arr, rave_value_arr,
-                    pool_next, max_nodes,
-                    use_prior, prior_temp, use_pw
-                )
-            val_att, rng_state = playout_leaf(
-                b, t, kp, na, nd, leaf_mode, eval_tier, rollout_depth, mm_w1, mm_w2, rng_state
-            )
-
-        # 3. BACKPROPAGATION (+ MCTS-Solver + RAVE)
-        if use_solver and proven_leaf != 0:
-            solved_arr[node] = np.int8(proven_leaf)
-
-        for pi in range(depth, -1, -1):
-            n_id = path_nodes[pi]
-            visits_arr[n_id] += 1
-            if pi > 0:
-                # Player who CHOSE move into n_id is path_turns[pi - 1]
-                mover = path_turns[pi - 1]
-                v_mover = val_att if mover == 0 else (1.0 - val_att)
-                value_arr[n_id] += v_mover
-
-                # RAVE update for sibling moves at parent node
-                if use_rave:
-                    p_id = path_nodes[pi - 1]
-                    p_fc = first_child_arr[p_id]
-                    p_nc = num_children_arr[p_id]
-                    if p_nc > 0:
-                        # Update children whose move appeared later in the path for `mover`
-                        for fi in range(pi - 1, depth, 2):
-                            fm = path_moves[fi]
-                            for ci in range(p_nc):
-                                cidx = p_fc + ci
-                                if move_arr[cidx] == fm:
-                                    rave_visits_arr[cidx] += 1
-                                    rave_value_arr[cidx] += v_mover
-                                    break
-
-            # Solver backpropagation to parent
-            if use_solver and pi > 0:
-                c_sol = solved_arr[n_id]
-                if c_sol != 0:
-                    p_id = path_nodes[pi - 1]
-                    if solved_arr[p_id] == 0:
-                        if c_sol == 1:
-                            # Parent has a proven winning move -> p_id is a proven LOSS for grandparent
-                            solved_arr[p_id] = np.int8(-1)
-                        elif c_sol == -1:
-                            # Check if ALL children of p_id are proven losses (-1)
-                            p_fc = first_child_arr[p_id]
-                            p_nc = num_children_arr[p_id]
-                            if p_nc > 0:
-                                all_lost = True
-                                for ci in range(p_nc):
-                                    if solved_arr[p_fc + ci] != -1:
-                                        all_lost = False
-                                        break
-                                if all_lost:
-                                    solved_arr[p_id] = np.int8(1)
-
-    rng_box[0] = rng_state
-    return pool_next
-
-
 # =====================================================================
-# Configurable Hybrid MCTS Player
+# Official Tablut.py Player Class (Team36 / M10X)
 # =====================================================================
-class HybridMCTSPlayer:
-    """
-    Unified, configurable Hybrid MCTS Player implementing the A-E module framework.
-    Each bot preset (M01-M10 and v2 upgrades) configures this cleanly.
-    """
+class Player:
+    """Drop-in Player class for JC4004 Tablut.py framework (Team36 / M10X)."""
     _WARMED_UP = False
 
-    def __init__(
-        self,
-        name="HybridMCTS",
-        sel_mode=SEL_PUCT,
-        c_explore=1.41,
-        use_prior=True,
-        prior_temp=35.0,
-        use_pw=False,
-        pw_k=2.2,
-        pw_alpha=0.50,
-        pw_base=5,
-        use_rave=False,
-        rave_k=250.0,
-        use_solver=False,
-        use_history=True,
-        use_root_guard=False,
-        check_2ply_win=False,
-        guard_2ply_fork=False,
-        avoid_root_rep=False,
-        draw_contempt=0.50,
-        mm_w1=10,
-        mm_w2=8,
-        leaf_mode=LEAF_HEURISTIC_ROLLOUT,
-        eval_tier=EVAL_DIST,
-        rollout_depth=16,
-        use_tree_reuse=False,
-        adaptive_time=False,
-        time_scale=1.0,
-        max_nodes=800000,
-        batch_iters=128,
-        seed=42,
-    ):
-        self.name = name
-        self.sel_mode = int(sel_mode)
-        self.c_explore = float(c_explore)
-        self.use_prior = bool(use_prior)
-        self.prior_temp = float(prior_temp)
-        self.use_pw = bool(use_pw)
-        self.pw_k = float(pw_k)
-        self.pw_alpha = float(pw_alpha)
-        self.pw_base = int(pw_base)
-        self.use_rave = bool(use_rave)
-        self.rave_k = float(rave_k)
-        self.use_solver = bool(use_solver)
-        self.use_history = bool(use_history)
-        self.use_root_guard = bool(use_root_guard)
-        self.check_2ply_win = bool(check_2ply_win)
-        self.guard_2ply_fork = bool(guard_2ply_fork)
-        self.avoid_root_rep = bool(avoid_root_rep)
-        self.draw_contempt = float(draw_contempt)
-        self.mm_w1 = int(mm_w1)
-        self.mm_w2 = int(mm_w2)
-        self.leaf_mode = int(leaf_mode)
-        self.eval_tier = int(eval_tier)
-        self.rollout_depth = int(rollout_depth)
-        self.use_tree_reuse = bool(use_tree_reuse)
-        self.adaptive_time = bool(adaptive_time)
-        self.time_scale = float(time_scale)
-        self.max_nodes = int(max_nodes)
-        self.batch_iters = int(batch_iters)
+    def __init__(self, seed=42):
+        self.name = "Team36"
         self.seed = int(seed)
-        seed_u64 = ((self.seed * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF) | 1
-        self.rng_box = np.array([seed_u64], dtype=np.uint64)
 
-        # Pre-allocate flat MCTS tree pool in __init__ (outside 60s game clock!)
-        self._alloc_pool()
+        # Pre-allocate TT and ply-indexed stack buffers outside 60s game clock (zero in-search malloc)
+        self.tt_key = np.zeros(TT_SIZE, dtype=np.uint64)
+        self.tt_val = np.zeros(TT_SIZE, dtype=np.int32)
+        self.tt_move = np.full(TT_SIZE, -1, dtype=np.int32)
+        self.tt_depth = np.zeros(TT_SIZE, dtype=np.int8)
+        self.tt_flag = np.zeros(TT_SIZE, dtype=np.int8)
+        self.tt_gen = np.zeros(TT_SIZE, dtype=np.uint16)
+        self.tt_game = np.zeros(TT_SIZE, dtype=np.uint16)
+        self.killers = np.full((MAX_PLY, 2), -1, dtype=np.int32)
+        self.history_tbl = np.zeros((2, 81, 81), dtype=np.int32)
+        self.path_hashes = np.zeros(MAX_PLY, dtype=np.uint64)
+        self.moves_buf = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
+        self.scores_buf = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
+        self.tac_moves_buf = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
+        self.tac_scores_buf = np.empty((MAX_PLY, MAX_MOVES), dtype=np.int32)
+        self.cap_sq_buf = np.empty((MAX_PLY, 4), dtype=np.int8)
+        self.cap_pc_buf = np.empty((MAX_PLY, 4), dtype=np.int8)
+        self.ctrl = np.zeros(2, dtype=np.int64)
 
-        # Per-game tracking state
-        self.time_budget_safe = 57.5  # 2.5s safety margin under official 60.0s
+        self.time_budget_safe = 57.2
         self.time_used = 0.0
         self.moves_played = 0
         self.my_role = None
         self.last_board_after_my_move = None
-        self.last_root_idx = -1
+        self.last_att_cnt = -1
+        self.last_def_cnt = -1
         self.hist_hashes = np.zeros(512, dtype=np.uint64)
         self.hist_len = 0
+        self.tt_gen_counter = 1
+        self.tt_game_counter = 1
 
-        # Warm up Numba JIT once in __init__ so game clock never pays JIT overhead
-        if not HybridMCTSPlayer._WARMED_UP:
+        if not Player._WARMED_UP:
             self._warmup_jit()
-            HybridMCTSPlayer._WARMED_UP = True
+            Player._WARMED_UP = True
 
-    def _alloc_pool(self):
-        n = self.max_nodes
-        self.parent_arr = np.full(n, -1, dtype=np.int32)
-        self.move_arr = np.zeros(n, dtype=np.int32)
-        self.first_child_arr = np.full(n, -1, dtype=np.int32)
-        self.num_children_arr = np.full(n, -1, dtype=np.int32)
-        self.visits_arr = np.zeros(n, dtype=np.int32)
-        self.value_arr = np.zeros(n, dtype=np.float64)
-        self.prior_arr = np.zeros(n, dtype=np.float64)
-        self.solved_arr = np.zeros(n, dtype=np.int8)
-        self.rave_visits_arr = np.zeros(n, dtype=np.int32)
-        self.rave_value_arr = np.zeros(n, dtype=np.float64)
-        self.pool_next = 0
+    def _bump_tt_gen(self):
+        self.tt_gen_counter += 1
+        if self.tt_gen_counter >= 65000:
+            self.tt_gen.fill(0)
+            self.tt_gen_counter = 1
 
-    def _reset_tree(self):
-        self.parent_arr[0] = -1
-        self.move_arr[0] = 0
-        self.first_child_arr[0] = -1
-        self.num_children_arr[0] = -1
-        self.visits_arr[0] = 0
-        self.value_arr[0] = 0.0
-        self.prior_arr[0] = 1.0
-        self.solved_arr[0] = 0
-        self.rave_visits_arr[0] = 0
-        self.rave_value_arr[0] = 0.0
-        self.pool_next = 1
-        return 0
-
-    def _reset_game_state(self, role):
-        self.time_used = 0.0
-        self.moves_played = 0
-        self.my_role = role
-        self.last_board_after_my_move = None
-        self.last_root_idx = -1
-        self.hist_len = 0
-        # Record official initial position (attacker's turn) to match Tablut.py line 257
-        init_py = [
-            ['.', '.', '.', 'A', 'A', 'A', '.', '.', '.'],
-            ['.', '.', '.', '.', 'A', '.', '.', '.', '.'],
-            ['.', '.', '.', '.', 'D', '.', '.', '.', '.'],
-            ['A', '.', '.', '.', 'D', '.', '.', '.', 'A'],
-            ['A', 'A', 'D', 'D', 'K', 'D', 'D', 'A', 'A'],
-            ['A', '.', '.', '.', 'D', '.', '.', '.', 'A'],
-            ['.', '.', '.', '.', 'D', '.', '.', '.', '.'],
-            ['.', '.', '.', '.', 'A', '.', '.', '.', '.'],
-            ['.', '.', '.', 'A', 'A', 'A', '.', '.', '.'],
-        ]
-        ib, _, _, _ = board_from_py(init_py)
-        self._record_hash(compute_hash(ib, np.int8(0), ZOBRIST_TABLE))
+    def _bump_tt_game(self):
+        self.tt_game_counter += 1
+        if self.tt_game_counter >= 65000:
+            self.tt_game.fill(0)
+            self.tt_game_counter = 1
 
     def _record_hash(self, h):
         h_u64 = np.uint64(h)
@@ -1706,352 +1711,244 @@ class HybridMCTSPlayer:
                 self.hist_hashes[self.hist_len] = h_u64
                 self.hist_len += 1
 
+    def _reset_game_state(self, role):
+        self.time_used = 0.0
+        self.moves_played = 0
+        self.my_role = role
+        self.last_board_after_my_move = None
+        self.last_att_cnt = -1
+        self.last_def_cnt = -1
+        self.hist_len = 0
+        self.history_tbl.fill(0)
+        self.killers.fill(-1)
+        self._bump_tt_game()
+        self._bump_tt_gen()
+        self._record_hash(compute_hash(INIT_BOARD_ARR, np.int8(0), ZOBRIST_TABLE))
+
     def _warmup_jit(self):
-        """Trigger Numba compilation of all core paths during __init__."""
-        init_py = [
-            ['.', '.', '.', 'A', 'A', 'A', '.', '.', '.'],
-            ['.', '.', '.', '.', 'A', '.', '.', '.', '.'],
-            ['.', '.', '.', '.', 'D', '.', '.', '.', '.'],
-            ['A', '.', '.', '.', 'D', '.', '.', '.', 'A'],
-            ['A', 'A', 'D', 'D', 'K', 'D', 'D', 'A', 'A'],
-            ['A', '.', '.', '.', 'D', '.', '.', '.', 'A'],
-            ['.', '.', '.', '.', 'D', '.', '.', '.', '.'],
-            ['.', '.', '.', '.', 'A', '.', '.', '.', '.'],
-            ['.', '.', '.', 'A', 'A', 'A', '.', '.', '.'],
-        ]
-        b, kp, na, nd = board_from_py(init_py)
-        m_out = np.empty(256, dtype=np.int32)
-        s_out = np.empty(256, dtype=np.float64)
-        root_tactical_filter(b, np.int8(0), kp, na, nd, self.hist_hashes, 0, ZOBRIST_TABLE, True, True, True, m_out, s_out)
-        # Warm all leaf modes briefly (exact same argument types as _select_move)
-        for lm in (LEAF_RANDOM_ROLLOUT, LEAF_HEURISTIC_ROLLOUT, LEAF_STATIC_TACTICAL, LEAF_MINIMAX_2PLY, LEAF_STATIC_PLUS):
-            root_idx = self._reset_tree()
-            self.pool_next = int(run_mcts_batch(
-                4, int(root_idx), b, np.int8(0), int(kp), int(na), int(nd),
-                self.hist_hashes, 0, ZOBRIST_TABLE,
-                self.parent_arr, self.move_arr, self.first_child_arr, self.num_children_arr,
-                self.visits_arr, self.value_arr, self.prior_arr, self.solved_arr,
-                self.rave_visits_arr, self.rave_value_arr,
-                int(self.pool_next), int(self.max_nodes),
-                int(SEL_PUCT), 1.4, True, 35.0,
-                True, 2.2, 0.5, 5,
-                True, 250.0,
-                True, True,
-                int(lm), int(EVAL_STRATEGIC_V2), 4,
-                10, 8, 0.42,
-                self.rng_box
-            ))
-        self._reset_tree()
+        b = INIT_BOARD_ARR.copy()
+        kp, na, nd = 40, 16, 8
+        m_out = np.empty(MAX_MOVES, dtype=np.int32)
+        s_out = np.empty(MAX_MOVES, dtype=np.int32)
+        rs_out = np.empty(MAX_MOVES, dtype=np.int32)
+        root_tactical_filter(b, np.int8(0), kp, na, nd, self.hist_hashes, 0, ZOBRIST_TABLE, True, True, m_out, s_out)
+        root_tactical_filter(b, np.int8(1), kp, na, nd, self.hist_hashes, 0, ZOBRIST_TABLE, True, False, m_out, s_out)
+        self.ctrl[0] = 0
+        self.ctrl[1] = 0
+        dl = time.perf_counter() + 0.5
+        ab_search_root_candidates(
+            b, np.int8(0), int(kp), int(na), int(nd),
+            m_out, 4, 2, np.int32(-INF_SCORE), np.int32(INF_SCORE),
+            self.hist_hashes, 0, self.path_hashes, ZOBRIST_TABLE,
+            self.tt_key, self.tt_val, self.tt_move, self.tt_depth, self.tt_flag, self.tt_gen, self.tt_game,
+            np.uint16(1), np.uint16(1),
+            self.killers, self.history_tbl,
+            self.moves_buf, self.scores_buf, self.tac_moves_buf, self.tac_scores_buf,
+            self.cap_sq_buf, self.cap_pc_buf,
+            dl, self.ctrl, rs_out
+        )
+        self.history_tbl.fill(0)
+        self.killers.fill(-1)
+        self.tt_gen.fill(0)
+        self.tt_game.fill(0)
 
-    def _find_child_move(self, parent_idx, move_code):
-        fc = self.first_child_arr[parent_idx]
-        nc = self.num_children_arr[parent_idx]
-        if fc < 0 or nc <= 0:
-            return -1
-        for i in range(nc):
-            cidx = fc + i
-            if self.move_arr[cidx] == move_code:
-                return cidx
-        return -1
-
-    def _infer_opponent_move(self, prev_board, cur_board, opp_turn):
-        """Infer opponent's last move by diffing prev_board and cur_board."""
-        src = -1
-        dst = -1
-        for sq in range(81):
-            p_old = prev_board[sq]
-            p_new = cur_board[sq]
-            if p_old == p_new:
-                continue
-            if opp_turn == 0:
-                if p_old == ATTACKER and (p_new == EMPTY or p_new == CASTLE):
-                    src = sq
-                elif p_new == ATTACKER and p_old == EMPTY:
-                    dst = sq
-            else:
-                if (p_old == DEFENDER or p_old == KING) and (p_new == EMPTY or p_new == CASTLE):
-                    src = sq
-                elif (p_new == DEFENDER or p_new == KING) and p_old == EMPTY:
-                    dst = sq
-        if src >= 0 and dst >= 0:
-            return (src << 7) | dst
-        return -1
-
-    def _compute_move_budget(self, board, turn, king_pos):
-        """Compute base and max time budget for the current move."""
+    def _compute_budget(self, board, turn, king_pos):
         rem = self.time_budget_safe - self.time_used
         if rem <= 0.15:
             return 0.01, 0.01
 
-        est_left = max(12.0, (34.0 / self.time_scale) - self.moves_played * 0.60)
-        if rem < 7.0:
-            est_left = max(est_left, 20.0)
+        if turn == 1:
+            est_left = max(17.0, 30.0 - self.moves_played * 0.30)
+            if rem < 14.0:
+                est_left = max(est_left, 23.0)
+            base = rem / est_left
+            mult = 0.72 if self.moves_played < 2 else (1.08 if self.moves_played < 18 else 1.0)
+            if king_pos >= 0:
+                open_cnt, _ = find_king_open_rays(board, king_pos)
+                if open_cnt >= 1 or EDGE_DIST[king_pos] <= 1:
+                    mult *= 1.25
+            base = min(base * mult, rem * 0.12, 2.0)
+            max_b = min(base * 1.55, rem * 0.17, 2.9)
+        else:
+            est_left = max(18.0, 34.0 - self.moves_played * 0.35)
+            if rem < 15.0:
+                est_left = max(est_left, 24.0)
+            base = rem / est_left
+            mult = 0.55 if self.moves_played == 0 else (1.12 if self.moves_played < 20 else 1.0)
+            if king_pos >= 0:
+                open_cnt, _ = find_king_open_rays(board, king_pos)
+                if open_cnt >= 1 or EDGE_DIST[king_pos] <= 1:
+                    mult *= 1.25
+            base = min(base * mult, rem * 0.13, 2.3)
+            max_b = min(base * 1.65, rem * 0.19, 3.4)
 
-        base = rem / est_left
-        if not self.adaptive_time:
-            base = min(base, 2.4 * self.time_scale, rem * 0.16)
-            return max(0.03, base), max(0.03, base)
-
-        # Adaptive time: boost in sharp tactical situations
-        mult = 1.0
-        if self.moves_played < 2:
-            mult = 0.78
-        elif self.moves_played < 20:
-            mult = 1.20
-
-        if king_pos >= 0:
-            open_e = count_king_open_edges(board, king_pos)
-            kr, kc = king_pos // 9, king_pos % 9
-            dist_e = min(min(kr, 8 - kr), min(kc, 8 - kc))
-            if open_e >= 1 or dist_e <= 1:
-                mult *= 1.35
-
-        base = min(base * mult, rem * 0.18, 3.6 * self.time_scale)
-        max_b = min(base * 1.75, rem * 0.25, 5.2 * self.time_scale)
         return max(0.03, base), max(0.04, max_b)
 
     def _select_move(self, py_board, turn):
         t0 = time.perf_counter()
         board, king_pos, n_att, n_def = board_from_py(py_board)
 
-        # Auto-detect fresh game (even if Player instance was reused)
-        if self.my_role != turn or (
-            self.last_board_after_my_move is not None
-            and (n_att + n_def > int(np.sum(self.last_board_after_my_move == ATTACKER)) + int(np.sum(self.last_board_after_my_move == DEFENDER)))
-        ):
+        is_new_game = (
+            self.my_role != turn
+            or (self.last_att_cnt >= 0 and (n_att > self.last_att_cnt or n_def > self.last_def_cnt))
+            or (
+                self.moves_played > 0
+                and n_att == 16
+                and n_def == 8
+                and king_pos == 40
+                and np.array_equal(board, INIT_BOARD_ARR)
+            )
+            or (
+                self.last_board_after_my_move is not None
+                and n_att == self.last_att_cnt
+                and n_def == self.last_def_cnt
+                and int(np.sum(board != self.last_board_after_my_move)) != 2
+            )
+        )
+        if is_new_game:
             self._reset_game_state(turn)
 
-        # Record current board hash (matches Tablut.py past_positions)
         cur_hash = compute_hash(board, np.int8(turn), ZOBRIST_TABLE)
         self._record_hash(cur_hash)
 
-        # Fast fallback legal move generation + optional root safety filter
         cand_moves = np.empty(256, dtype=np.int32)
-        cand_scores = np.empty(256, dtype=np.float64)
+        cand_scores = np.empty(256, dtype=np.int32)
+        dedup_open = (turn == 0 and self.moves_played == 0 and n_att == 16 and n_def == 8 and king_pos == 40)
+        # Allow Defender to consider repetition draws when severely down in material (<=2 defenders)
+        avoid_rep = True if (turn == 0 or n_def >= 3) else False
 
-        if self.use_root_guard:
-            forced_m, n_cands = root_tactical_filter(
-                board, np.int8(turn), king_pos, n_att, n_def,
-                self.hist_hashes, self.hist_len, ZOBRIST_TABLE,
-                self.check_2ply_win, self.guard_2ply_fork, self.avoid_root_rep,
-                cand_moves, cand_scores
-            )
-            if forced_m >= 0:
-                return self._finalize_move(board, turn, king_pos, n_att, n_def, int(forced_m), -1, t0)
-        else:
-            n_cands = generate_moves(board, np.int8(turn), cand_moves)
-            if n_cands == 0:
-                return [[0, 0], [0, 0]]
-            # Always grab instant 1-ply win if obvious (even baseline should take a winning move if found)
-            win_m = has_immediate_win(board, np.int8(turn), king_pos, n_att, n_def)
-            if win_m >= 0 and self.use_solver:
-                return self._finalize_move(board, turn, king_pos, n_att, n_def, int(win_m), -1, t0)
-            score_moves_heuristic(board, np.int8(turn), king_pos, n_att, n_def, cand_moves, n_cands, cand_scores)
-            sort_moves_desc(cand_moves, cand_scores, n_cands)
-
+        forced_m, n_cands = root_tactical_filter(
+            board, np.int8(turn), king_pos, n_att, n_def,
+            self.hist_hashes, self.hist_len, ZOBRIST_TABLE,
+            avoid_rep, dedup_open, cand_moves, cand_scores
+        )
+        if forced_m >= 0:
+            return self._finalize_move(board, turn, king_pos, n_att, n_def, int(forced_m), t0)
         if n_cands == 0:
             return [[0, 0], [0, 0]]
         if n_cands == 1:
-            return self._finalize_move(board, turn, king_pos, n_att, n_def, int(cand_moves[0]), -1, t0)
+            return self._finalize_move(board, turn, king_pos, n_att, n_def, int(cand_moves[0]), t0)
 
-        fallback_move = int(cand_moves[0])
-        base_budget, max_budget = self._compute_move_budget(board, turn, king_pos)
-
-        # Emergency low-time return
+        # Emergency low-time return (already ordered by exact 1-ply eval_apex_attacker!)
         if self.time_budget_safe - self.time_used < 0.20:
-            return self._finalize_move(board, turn, king_pos, n_att, n_def, fallback_move, -1, t0)
+            return self._finalize_move(board, turn, king_pos, n_att, n_def, int(cand_moves[0]), t0)
 
-        # Tree reuse or fresh root
-        root_idx = -1
-        if (
-            self.use_tree_reuse
-            and self.last_root_idx >= 0
-            and self.last_board_after_my_move is not None
-            and self.pool_next < int(self.max_nodes * 0.72)
-        ):
-            opp_m = self._infer_opponent_move(self.last_board_after_my_move, board, 1 - turn)
-            if opp_m >= 0:
-                reused = self._find_child_move(self.last_root_idx, opp_m)
-                if reused >= 0 and self.num_children_arr[reused] != 0:
-                    root_idx = reused
-                    self.parent_arr[root_idx] = -1
+        base_budget, max_budget = self._compute_budget(board, turn, king_pos)
 
-        if root_idx < 0:
-            root_idx = self._reset_tree()
-            # Manually populate root children from cand_moves (so root guard filter is honored!)
-            fc = self.pool_next
-            self.first_child_arr[root_idx] = fc
-            self.num_children_arr[root_idx] = n_cands
-            priors = np.empty(n_cands, dtype=np.float64)
-            if self.use_prior:
-                scores_to_priors(cand_scores, n_cands, self.prior_temp, priors)
+        # Iterative-deepening PVS + Aspiration + Symmetric Dual QSearch
+        self._bump_tt_gen()
+        self.killers.fill(-1)
+        self.history_tbl >>= 2
+
+        work_moves = cand_moves[:n_cands].copy()
+        root_scores = np.zeros(n_cands, dtype=np.int32)
+        best_move = int(work_moves[0])
+        best_val = int(cand_scores[0])
+        prev_val = best_val
+        prev_best = -1
+        stable_depths = 0
+        cur_gen = np.uint16(self.tt_gen_counter)
+        cur_game = np.uint16(self.tt_game_counter)
+
+        soft_dl = t0 + base_budget
+        hard_dl = t0 + max_budget
+        target_dl = soft_dl
+
+        for depth in range(1, 22):
+            now = time.perf_counter()
+            if depth > 1 and now >= target_dl:
+                break
+            rem_total = self.time_budget_safe - (self.time_used + (now - t0))
+            if rem_total <= 0.05:
+                break
+
+            if depth >= 3 and abs(prev_val) < FORCED_THRESH:
+                alpha = max(-int(INF_SCORE), prev_val - 180)
+                beta = min(int(INF_SCORE), prev_val + 180)
             else:
-                priors[:] = 1.0 / n_cands
-            for i in range(n_cands):
-                cidx = fc + i
-                self.parent_arr[cidx] = root_idx
-                self.move_arr[cidx] = cand_moves[i]
-                self.first_child_arr[cidx] = -1
-                self.num_children_arr[cidx] = -1
-                self.visits_arr[cidx] = 0
-                self.value_arr[cidx] = 0.0
-                self.prior_arr[cidx] = priors[i]
-                self.solved_arr[cidx] = 0
-                self.rave_visits_arr[cidx] = 0
-                self.rave_value_arr[cidx] = 0.0
-            self.pool_next = fc + n_cands
-        elif self.use_root_guard:
-            # If reusing subtree with root_guard, disable any unsafe root children
-            safe_set = set(int(cand_moves[i]) for i in range(n_cands))
-            fc = self.first_child_arr[root_idx]
-            nc = self.num_children_arr[root_idx]
-            if fc >= 0 and nc > 0:
-                for i in range(nc):
-                    cidx = fc + i
-                    if int(self.move_arr[cidx]) not in safe_set:
-                        self.solved_arr[cidx] = np.int8(-1)
+                alpha = -int(INF_SCORE)
+                beta = int(INF_SCORE)
 
-        # Iterative MCTS batch loop with time control
-        best_child = -1
-        last_best_child = -1
-        stable_checks = 0
-        target_budget = base_budget
-        batch = self.batch_iters
-
-        while True:
-            elapsed = time.perf_counter() - t0
-            if elapsed >= target_budget:
-                break
-            rem_total = self.time_budget_safe - (self.time_used + elapsed)
-            if rem_total <= 0.0:
-                break
-
-            rem_move = target_budget - elapsed
-            cur_batch = batch
-            if rem_total < 3.0 or rem_move < 0.15:
-                cur_batch = min(cur_batch, 8)
-            elif rem_total < 8.0 or rem_move < 0.35:
-                cur_batch = min(cur_batch, 16)
-
-            self.pool_next = int(run_mcts_batch(
-                int(cur_batch), int(root_idx),
-                board, np.int8(turn), int(king_pos), int(n_att), int(n_def),
-                self.hist_hashes, int(self.hist_len), ZOBRIST_TABLE,
-                self.parent_arr, self.move_arr, self.first_child_arr, self.num_children_arr,
-                self.visits_arr, self.value_arr, self.prior_arr, self.solved_arr,
-                self.rave_visits_arr, self.rave_value_arr,
-                int(self.pool_next), int(self.max_nodes),
-                int(self.sel_mode), float(self.c_explore),
-                bool(self.use_prior), float(self.prior_temp),
-                bool(self.use_pw), float(self.pw_k), float(self.pw_alpha), int(self.pw_base),
-                bool(self.use_rave), float(self.rave_k),
-                bool(self.use_solver), bool(self.use_history),
-                int(self.leaf_mode), int(self.eval_tier), int(self.rollout_depth),
-                int(self.mm_w1), int(self.mm_w2), float(self.draw_contempt),
-                self.rng_box
-            ))
-
-            # Inspect root children
-            fc = self.first_child_arr[root_idx]
-            nc = self.num_children_arr[root_idx]
-            if fc < 0 or nc <= 0:
-                break
-
-            # Solver proven win early stop
-            if self.use_solver:
-                proven_c = -1
-                for i in range(nc):
-                    if self.solved_arr[fc + i] == 1:
-                        proven_c = fc + i
-                        break
-                if proven_c >= 0:
-                    best_child = proven_c
+            done = False
+            val = prev_val
+            mv = best_move
+            while True:
+                self.ctrl[0] = 0
+                self.ctrl[1] = 0
+                v_i32, m_i32, ok = ab_search_root_candidates(
+                    board, np.int8(turn), int(king_pos), int(n_att), int(n_def),
+                    work_moves, int(n_cands), int(depth), np.int32(alpha), np.int32(beta),
+                    self.hist_hashes, int(self.hist_len), self.path_hashes, ZOBRIST_TABLE,
+                    self.tt_key, self.tt_val, self.tt_move, self.tt_depth, self.tt_flag, self.tt_gen, self.tt_game,
+                    cur_gen, cur_game,
+                    self.killers, self.history_tbl,
+                    self.moves_buf, self.scores_buf, self.tac_moves_buf, self.tac_scores_buf,
+                    self.cap_sq_buf, self.cap_pc_buf,
+                    hard_dl, self.ctrl, root_scores
+                )
+                if not ok:
+                    done = False
                     break
-
-            # Track top-1 and top-2 children by visits
-            top1_c = -1
-            top1_v = -1
-            top2_v = -1
-            total_v = 0
-            for i in range(nc):
-                cidx = fc + i
-                if self.use_solver and self.solved_arr[cidx] == -1:
+                val = int(v_i32)
+                mv = int(m_i32)
+                if val <= alpha and alpha > -int(INF_SCORE):
+                    alpha = -int(INF_SCORE)
+                    target_dl = hard_dl
                     continue
-                v = int(self.visits_arr[cidx])
-                total_v += v
-                if v > top1_v:
-                    top2_v = top1_v
-                    top1_v = v
-                    top1_c = cidx
-                elif v > top2_v:
-                    top2_v = v
+                if val >= beta and beta < int(INF_SCORE):
+                    beta = int(INF_SCORE)
+                    continue
+                done = True
+                break
 
-            if top1_c >= 0:
-                best_child = top1_c
-                if best_child == last_best_child:
-                    stable_checks += 1
-                else:
-                    stable_checks = 0
-                    last_best_child = best_child
+            if not done:
+                break
+
+            best_move = mv
+            best_val = val
+
+            # Explicitly promote best_move to slot 0, order remaining by descending score
+            order = np.argsort(-root_scores[:n_cands])
+            work_moves = work_moves[order]
+            root_scores[:n_cands] = root_scores[order]
+            if int(work_moves[0]) != best_move:
+                pos = int(np.where(work_moves == best_move)[0][0])
+                work_moves[0], work_moves[pos] = work_moves[pos], work_moves[0]
+                root_scores[0], root_scores[pos] = root_scores[pos], root_scores[0]
+
+            if best_move == prev_best:
+                stable_depths += 1
+            else:
+                stable_depths = 0
+                prev_best = best_move
+                if depth >= 4:
+                    target_dl = min(hard_dl, t0 + base_budget * 1.35)
+
+            if depth >= 3 and best_val < prev_val - 120:
+                target_dl = hard_dl
+            prev_val = best_val
+
+            if best_val >= FORCED_THRESH:
+                break
 
             elapsed = time.perf_counter() - t0
-            min_early_v = 320 if self.time_scale > 1.05 else 160
-            min_early_frac = 0.55 if self.time_scale > 1.05 else 0.40
-            dom_ratio = 3.0 if self.time_scale > 1.05 else 2.4
-            if self.adaptive_time and total_v >= min_early_v:
-                # Early stop if dominant and stable
-                if elapsed >= base_budget * min_early_frac and stable_checks >= 5 and top2_v >= 0:
-                    if top1_v > total_v * 0.72 and top1_v > top2_v * dom_ratio + 30:
-                        break
-                # Extend if top-2 are very close or best move just flipped
-                if elapsed >= base_budget * 0.85 and target_budget < max_budget:
-                    if stable_checks <= 1 or (top2_v > 0 and top1_v < top2_v * 1.25):
-                        target_budget = max_budget
+            if depth >= 4 and elapsed >= base_budget * 0.56 and stable_depths >= 2:
+                break
 
-        # Final move choice from root
-        chosen_move = fallback_move
-        chosen_child = -1
-        fc = self.first_child_arr[root_idx]
-        nc = self.num_children_arr[root_idx]
-        if fc >= 0 and nc > 0:
-            # Prefer proven win
-            if self.use_solver:
-                for i in range(nc):
-                    if self.solved_arr[fc + i] == 1:
-                        chosen_child = fc + i
-                        chosen_move = int(self.move_arr[chosen_child])
-                        break
+        return self._finalize_move(board, turn, king_pos, n_att, n_def, best_move, t0)
 
-            if chosen_child < 0:
-                # Robust child (highest visits; tie-break by win rate)
-                best_v = -1
-                best_q = -1.0
-                for i in range(nc):
-                    cidx = fc + i
-                    if self.use_solver and self.solved_arr[cidx] == -1:
-                        continue
-                    v = int(self.visits_arr[cidx])
-                    q = (self.value_arr[cidx] / v) if v > 0 else -1.0
-                    if v > best_v or (v == best_v and q > best_q):
-                        best_v = v
-                        best_q = q
-                        chosen_child = cidx
-                if chosen_child >= 0 and best_v > 0:
-                    chosen_move = int(self.move_arr[chosen_child])
-
-        return self._finalize_move(board, turn, king_pos, n_att, n_def, chosen_move, chosen_child, t0)
-
-    def _finalize_move(self, board, turn, king_pos, n_att, n_def, move_code, chosen_child, t0):
-        # Update internal post-move board and history hash
+    def _finalize_move(self, board, turn, king_pos, n_att, n_def, move_code, t0):
         b_after = board.copy()
-        cap_sq = np.empty(4, dtype=np.int8)
-        cap_pc = np.empty(4, dtype=np.int8)
-        apply_move_inplace(b_after, np.int32(move_code), king_pos, n_att, n_def, cap_sq, cap_pc)
+        _, na_after, nd_after, _, _ = apply_move_inplace(
+            b_after, np.int32(move_code), king_pos, n_att, n_def,
+            self.cap_sq_buf[0], self.cap_pc_buf[0]
+        )
         h_after = compute_hash(b_after, np.int8(1 - turn), ZOBRIST_TABLE)
         self._record_hash(h_after)
 
         self.last_board_after_my_move = b_after
-        self.last_root_idx = chosen_child if self.use_tree_reuse else -1
+        self.last_att_cnt = int(na_after)
+        self.last_def_cnt = int(nd_after)
         self.moves_played += 1
         self.time_used += time.perf_counter() - t0
 
@@ -2064,40 +1961,3 @@ class HybridMCTSPlayer:
 
     def play_defender(self, board):
         return self._select_move(board, 1)
-
-
-# =====================================================================
-# Official Tablut.py Entry Point (M10_v2 - M10_v2_旗舰防分叉混合)
-# =====================================================================
-class Player(HybridMCTSPlayer):
-    """Drop-in Player class for JC4004 Tablut.py framework (M10_v2_旗舰防分叉混合)."""
-
-    def __init__(self, seed=42):
-        super().__init__(
-            name='M10_v2_旗舰防分叉混合',
-            seed=seed,
-            sel_mode=1,
-            c_explore=1.55,
-            use_prior=True,
-            prior_temp=30.0,
-            use_pw=True,
-            pw_k=2.8,
-            pw_alpha=0.52,
-            pw_base=7,
-            use_rave=False,
-            use_solver=True,
-            use_history=True,
-            use_root_guard=True,
-            check_2ply_win=True,
-            guard_2ply_fork=True,
-            avoid_root_rep=True,
-            draw_contempt=0.38,
-            mm_w1=14,
-            mm_w2=10,
-            leaf_mode=3,
-            eval_tier=3,
-            use_tree_reuse=True,
-            adaptive_time=True,
-            time_scale=1.4,
-            batch_iters=48,
-        )

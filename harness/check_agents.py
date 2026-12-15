@@ -40,6 +40,7 @@ OPENING_MOVE = ((3, 0), (3, 1))
 
 ENTRIES = [
     "ours/Team36.py",
+    "stage1/TeamXX_Champion.py",
     "baselines/hk_hybrid_mcts/M04_v2.py",
     "baselines/hk_hybrid_mcts/M07_v2.py",
     "baselines/hk_hybrid_mcts/M08_v2.py",
